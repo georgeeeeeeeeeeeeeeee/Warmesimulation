@@ -1383,8 +1383,34 @@ class SimulationTab:
     def __init__(self,parent):
         self.configure_theme(parent)
         self.parent=parent;self.engine=SimulationEngine();self.cancel=threading.Event();self.pos={};self.selected=None;self.selected_connection=None;self.port_first=None;self.drag=None
-        parent.rowconfigure(1,weight=1);parent.columnconfigure(0,weight=1)
-        bar=ttk.Frame(parent,padding=6);bar.grid(row=0,column=0,sticky="ew")
+        parent.configure(bg=COPERNIKUS_COLORS["bg"])
+        parent.rowconfigure(0,weight=0);parent.rowconfigure(1,weight=1);parent.columnconfigure(0,weight=0);parent.columnconfigure(1,weight=1)
+
+        sidebar=tk.Frame(parent,bg="#080d16",width=190,highlightthickness=1,highlightbackground="#1d2a38")
+        sidebar.grid(row=0,column=0,rowspan=2,sticky="ns")
+        sidebar.grid_propagate(False)
+        brand=tk.Frame(sidebar,bg="#080d16",height=82);brand.pack(fill="x",padx=14,pady=(12,18));brand.pack_propagate(False)
+        tk.Label(brand,text="COPernikus",bg="#080d16",fg="#eef5f7",font=("Segoe UI",15,"bold")).pack(anchor="w")
+        tk.Label(brand,text="8760",bg="#080d16",fg="#d99a55",font=("Segoe UI",11,"bold")).pack(anchor="w")
+        tk.Label(brand,text="ENERGY SYSTEM SIMULATION",bg="#080d16",fg="#71818e",font=("Segoe UI",7,"bold")).pack(anchor="w",pady=(4,0))
+
+        nav_items=[
+            ("Dashboard","dashboard",0),("Modell","schema",1),("Komponenten","components",2),("Eingabedaten","inputs",3),
+            ("Simulation","simulation",4),("Ergebnisse","results",5),("Auswertungen","strategy",6),("Einstellungen","settings",7)
+        ]
+        self.nav_buttons={}
+
+        main=tk.Frame(parent,bg=COPERNIKUS_COLORS["bg"]);main.grid(row=0,column=1,rowspan=2,sticky="nsew")
+        main.rowconfigure(1,weight=0);main.rowconfigure(2,weight=1);main.rowconfigure(3,weight=0);main.columnconfigure(0,weight=1)
+
+        header=tk.Frame(main,bg="#0b121d",height=72,highlightthickness=1,highlightbackground="#1d2a38")
+        header.grid(row=0,column=0,sticky="ew")
+        header.grid_propagate(False)
+        tk.Label(header,text="COPernikus 8760",bg="#0b121d",fg="#edf4f6",font=("Segoe UI",16,"bold")).pack(side="left",padx=(18,8),pady=14)
+        tk.Label(header,text="ENERGY SYSTEM SIMULATION",bg="#0b121d",fg="#71818e",font=("Segoe UI",8,"bold")).pack(side="left",padx=(0,18),pady=17)
+
+        bar=ttk.Frame(main,padding=(10,6));bar.grid(row=1,column=0,sticky="new")
+        bar.configure(style="Header.TFrame")
         ttk.Button(bar,text="Neues Projekt",command=self.new_project).pack(side="left",padx=2)
         ttk.Button(bar,text="Projekt öffnen…",command=self.open_project).pack(side="left",padx=2)
         ttk.Button(bar,text="Projekt speichern…",command=self.save_project).pack(side="left",padx=2)
@@ -1395,10 +1421,29 @@ class SimulationTab:
         ttk.Label(bar,text="COPernikus 8760",font=("Segoe UI",12,"bold"),foreground=COPERNIKUS_COLORS["amber"]).pack(side="left",padx=(8,12))
         self.file_label=ttk.Label(bar,text="Neues Python-Projekt");self.file_label.pack(side="left",padx=8)
         self.progress=ttk.Progressbar(bar,length=150,maximum=100);self.progress.pack(side="right",padx=4)
-        self.nb=ttk.Notebook(parent);self.nb.grid(row=1,column=0,sticky="nsew",padx=5,pady=4)
+        self.nb=ttk.Notebook(main);self.nb.grid(row=2,column=0,sticky="nsew",padx=10,pady=(4,8))
         self.dash=ttk.Frame(self.nb);self.schema=ttk.Frame(self.nb);self.comptab=ttk.Frame(self.nb);self.conntab=ttk.Frame(self.nb);self.restab=ttk.Frame(self.nb);self.porttab=ttk.Frame(self.nb);self.strategy_tab=ttk.Frame(self.nb)
         for f,t in [(self.dash,"Dashboard"),(self.schema,"Schema"),(self.comptab,"Komponenten"),(self.conntab,"Verbindungen"),(self.strategy_tab,"Regelstrategie"),(self.restab,"Ergebnisse"),(self.porttab,"Portwerte")]:self.nb.add(f,text=t)
-        self._build_dashboard();self._build_schema();self._build_tables();self._build_port_table();self._build_strategy_tab();self.status=ttk.Label(parent,text="Komponenten im Schema anlegen und bei Bedarf Zeitreihen importieren.",padding=5,anchor="w");self.status.grid(row=2,column=0,sticky="ew")
+        self._build_dashboard();self._build_schema();self._build_tables();self._build_port_table();self._build_strategy_tab()
+        self.status=ttk.Label(main,text="  Komponenten im Schema anlegen und bei Bedarf Zeitreihen importieren.",padding=7,anchor="w");self.status.grid(row=3,column=0,sticky="ew")
+
+        frame_by_key={"dashboard":self.dash,"schema":self.schema,"components":self.comptab,"inputs":self.comptab,"simulation":self.dash,"results":self.restab,"strategy":self.strategy_tab,"settings":self.conntab}
+        def select_nav(key):
+            for nav_key,button in self.nav_buttons.items():
+                active=nav_key==key
+                button.configure(bg="#1a2633" if active else "#080d16",fg="#d99a55" if active else "#9aa8b3",highlightthickness=1 if active else 0,highlightbackground="#d99a55")
+            self.nb.select(frame_by_key[key])
+
+        icons={"dashboard":"▦","schema":"⌘","components":"◫","inputs":"▤","simulation":"▷","results":"◈","strategy":"≋","settings":"⚙"}
+        nav_container=tk.Frame(sidebar,bg="#080d16");nav_container.pack(fill="x")
+        self.nav_buttons={}
+        for label,key,_index in nav_items:
+            button=tk.Button(nav_container,text=f"  {icons[key]}   {label}",anchor="w",bd=0,relief="flat",cursor="hand2",bg="#080d16",fg="#9aa8b3",activebackground="#1a2633",activeforeground="#d99a55",font=("Segoe UI",10),padx=12,pady=9,command=lambda k=key:select_nav(k))
+            button.pack(fill="x",padx=8,pady=2);self.nav_buttons[key]=button
+        tk.Label(sidebar,text="SYSTEM",bg="#080d16",fg="#52616d",font=("Segoe UI",7,"bold")).pack(anchor="w",padx=20,pady=(18,4))
+        tk.Label(sidebar,text="●  Modell gültig",bg="#080d16",fg="#74a18a",font=("Segoe UI",8)).pack(anchor="w",padx=20,pady=5)
+        tk.Label(sidebar,text="8760 h",bg="#080d16",fg="#91a1ad",font=("Segoe UI",8)).pack(anchor="w",padx=20,pady=2)
+        select_nav("dashboard")
 
     def configure_theme(self,parent):
         c=COPERNIKUS_COLORS
@@ -1408,12 +1453,15 @@ class SimulationTab:
         except Exception: pass
         style.configure(".", background=c["bg"], foreground=c["text"], fieldbackground=c["panel"], bordercolor=c["line"], lightcolor=c["panel"], darkcolor=c["bg"])
         style.configure("TFrame", background=c["bg"])
+        style.configure("Header.TFrame", background="#0b121d")
         style.configure("TLabel", background=c["bg"], foreground=c["text"])
         style.configure("TLabelframe", background=c["bg"], foreground=c["text"], bordercolor=c["line"])
         style.configure("TLabelframe.Label", background=c["bg"], foreground=c["amber"])
         style.configure("TButton", background=c["panel_alt"], foreground=c["text"], bordercolor=c["line"], padding=(10,6))
         style.map("TButton", background=[("active",c["copper"]),("pressed",c["amber"])], foreground=[("active","#ffffff")])
         style.configure("TNotebook", background=c["bg"], borderwidth=0)
+        style.layout("TNotebook.Tab", [])
+        style.layout("Hidden.TNotebook.Tab", [])
         style.configure("TNotebook.Tab", background=c["panel"], foreground=c["muted"], padding=(12,7), bordercolor=c["line"])
         style.map("TNotebook.Tab", background=[("selected",c["panel_alt"]),("active",c["line"])], foreground=[("selected",c["amber"]),("active","#ffffff")])
         style.configure("Treeview", background=c["field"], foreground=c["text"], fieldbackground=c["field"], bordercolor=c["line"], rowheight=24)
@@ -1424,14 +1472,27 @@ class SimulationTab:
         style.configure("TProgressbar", background=c["amber"], troughcolor=c["panel"], bordercolor=c["line"])
 
     def _build_dashboard(self):
-        ctl=ttk.Frame(self.dash,padding=5);ctl.pack(fill="x")
-        ttk.Label(ctl,text="Startstunde").pack(side="left");self.start=tk.StringVar(value="1");ttk.Entry(ctl,textvariable=self.start,width=8).pack(side="left",padx=3)
-        ttk.Label(ctl,text="Zeitraum [h]").pack(side="left",padx=(8,0));self.hours=tk.StringVar(value="8760");ttk.Entry(ctl,textvariable=self.hours,width=8).pack(side="left",padx=3)
+        ctl=tk.Frame(self.dash,bg=COPERNIKUS_COLORS["bg"]);ctl.pack(fill="x",padx=8,pady=(2,6))
+        tk.Label(ctl,text="Projektzeiträume",bg=COPERNIKUS_COLORS["bg"],fg=COPERNIKUS_COLORS["muted"],font=("Segoe UI",9,"bold")).pack(side="left",padx=(4,10))
+        tk.Label(ctl,text="Startstunde",bg=COPERNIKUS_COLORS["bg"],fg=COPERNIKUS_COLORS["text"],font=("Segoe UI",9)).pack(side="left")
+        self.start=tk.StringVar(value="1");ttk.Entry(ctl,textvariable=self.start,width=8).pack(side="left",padx=3)
+        tk.Label(ctl,text="Zeitraum [h]",bg=COPERNIKUS_COLORS["bg"],fg=COPERNIKUS_COLORS["text"],font=("Segoe UI",9)).pack(side="left",padx=(8,0));self.hours=tk.StringVar(value="8760");ttk.Entry(ctl,textvariable=self.hours,width=8).pack(side="left",padx=3)
         self.site_text=tk.StringVar(value=f"PV-Standort: {self.engine.site_latitude:.3f}° N, {self.engine.site_longitude:.3f}° E")
         ttk.Label(ctl,textvariable=self.site_text).pack(side="left",padx=(8,2))
         ttk.Button(ctl,text="Standort auf Karte…",command=self.choose_pv_site).pack(side="left",padx=3)
         ttk.Button(ctl,text="Plots aktualisieren",command=self.plot).pack(side="left",padx=6)
-        self.fig=Figure(figsize=(13,13),dpi=90,constrained_layout=True);self.axes=self.fig.subplots(5,2)
+        kpi_frame=tk.Frame(self.dash,bg=COPERNIKUS_COLORS["bg"]);kpi_frame.pack(fill="x",padx=8,pady=(2,8))
+        self.kpi_values={}
+        kpis=[("wärmebedarf","Wärmebedarf","– kWh","#d99a55"),("energieversorgung","Wärmeversorgung","– kWh","#69a9c5"),("erneuerbar","Erneuerbarer Anteil","– %","#74a18a"),("leistung","Gesamtleistung","– kW","#d99a55"),("co2","CO₂-Emissionen","– t/a","#69a9c5")]
+        for index,(key,title,value,color) in enumerate(kpis):
+            card=tk.Frame(kpi_frame,bg=COPERNIKUS_COLORS["panel"],highlightthickness=1,highlightbackground=COPERNIKUS_COLORS["line"])
+            card.pack(side="left",expand=True,fill="both",padx=(0 if index==0 else 5,0 if index==4 else 5))
+            tk.Frame(card,bg=color,width=3).pack(side="left",fill="y",padx=(0,10))
+            content=tk.Frame(card,bg=COPERNIKUS_COLORS["panel"]);content.pack(side="left",fill="both",expand=True,pady=8)
+            tk.Label(content,text=title,bg=COPERNIKUS_COLORS["panel"],fg=COPERNIKUS_COLORS["muted"],font=("Segoe UI",8,"bold")).pack(anchor="w")
+            value_label=tk.Label(content,text=value,bg=COPERNIKUS_COLORS["panel"],fg=COPERNIKUS_COLORS["text"],font=("Segoe UI",14,"bold"));value_label.pack(anchor="w",pady=(2,0))
+            self.kpi_values[key]=value_label
+        self.fig=Figure(figsize=(13,10),dpi=90,constrained_layout=True);self.axes=self.fig.subplots(5,2)
         self.fc=FigureCanvasTkAgg(self.fig,master=self.dash);self.fc.get_tk_widget().pack(fill="both",expand=True)
         tb=NavigationToolbar2Tk(self.fc,self.dash,pack_toolbar=False);tb.update();tb.pack(side="bottom",fill="x")
     def choose_pv_site(self):
@@ -2594,10 +2655,30 @@ if __name__ == "__main__":
         threading.Thread(target=worker,daemon=True).start()
     def done(self,r,error):
         if error:messagebox.showerror("Simulation",error[0]+"\n\n"+error[1]);return
+        self.update_kpis(r)
         self.plot();self.fill_results();self.fill_ports();self.status.configure(text=f"Simulation beendet: {len(r)} Stunden berechnet.");self.nb.select(self.dash)
         if self.engine.warnings:messagebox.showwarning("Modellhinweise","\n".join("• "+w for w in self.engine.warnings[:10]))
+    def update_kpis(self,df):
+        if df is None or df.empty:return
+        total_demand=float(df["Bedarf_original"].fillna(0).sum()) if "Bedarf_original" in df else 0.0
+        supplied=float(df["Bedarf_gedeckt [kW]"].fillna(0).sum()) if "Bedarf_gedeckt [kW]" in df else 0.0
+        renewable=0.0
+        for col in ("WP_Quelle_Luft [kW]","WP_Quelle_Geo/Sole [kW]","WP_Quelle_Wasser [kW]","WP_Quelle_Solarthermie [kW]","Solarthermie_P [kW]"):
+            if col in df:renewable+=float(df[col].fillna(0).sum())
+        gas_total=float(df["Gas_P [kW]"].fillna(0).sum()) if "Gas_P [kW]" in df else 0.0
+        renewable_share=100.0*renewable/max(1.0,renewable+gas_total)
+        peak=float(df["Bedarf_original"].fillna(0).max()) if "Bedarf_original" in df else 0.0
+        gas_mwh=float(df["Gas_P [kW]"].fillna(0).sum()/1000.0) if "Gas_P [kW]" in df else 0.0
+        co2_t=gas_mwh*0.201
+        self.kpi_values["wärmebedarf"].configure(text=f"{total_demand/1000.0:,.2f} GWh")
+        self.kpi_values["energieversorgung"].configure(text=f"{supplied/1000.0:,.2f} GWh")
+        self.kpi_values["erneuerbar"].configure(text=f"{renewable_share:.1f} %")
+        self.kpi_values["leistung"].configure(text=f"{peak:,.0f} kW")
+        self.kpi_values["co2"].configure(text=f"{co2_t:,.1f} t/a")
+
     def plot(self):
-        for ax in self.axes.flat:ax.clear()
+        for ax in self.axes.flat:
+            ax.clear();ax.set_facecolor(COPERNIKUS_COLORS["panel"])
         df=self.engine.results
         if df.empty:
             for ax in self.axes.flat:ax.set_axis_off();ax.text(.5,.5,"Simulation ausführen",ha="center",va="center",transform=ax.transAxes)
@@ -2610,7 +2691,7 @@ if __name__ == "__main__":
         ax=self.axes.flat[1];tot=[df["WP_P [kW]"].sum(),df["Gas_P [kW]"].sum(),df["PtH_P [kW]"].sum()]
         if sum(tot)>0:
             parts=[(name,val) for name,val in zip(["WP","Gas","PtH"],tot) if val>1e-9]
-            ax.pie([v for _,v in parts],labels=[n for n,_ in parts],autopct="%1.1f%%",textprops={"fontsize":8},pctdistance=.65,labeldistance=1.08)
+            ax.pie([v for _,v in parts],labels=[n for n,_ in parts],autopct="%1.1f%%",colors=["#d99a55","#69a9c5","#74a18a"],textprops={"fontsize":8,"color":"#e8eff4"},pctdistance=.65,labeldistance=1.08)
             ax.set_title("Erzeugungsanteile")
         else:ax.set_axis_off();ax.text(.5,.5,"Keine Erzeugung",ha="center",va="center",transform=ax.transAxes)
         ax=self.axes.flat[2]
@@ -2657,14 +2738,23 @@ if __name__ == "__main__":
         source_labels=[label for col,label in source_cols if col in self.engine.results and float(self.engine.results[col].fillna(0).sum())>1e-9]
         source_values=[max(0.0,float(self.engine.results[col].fillna(0).sum())) for col,label in source_cols if col in self.engine.results and float(self.engine.results[col].fillna(0).sum())>1e-9]
         if sum(source_values)>1e-9:
-            ax.pie(source_values,labels=source_labels,autopct="%1.1f%%",textprops={"fontsize":8},pctdistance=.68,labeldistance=1.08)
+            ax.pie(source_values,labels=source_labels,autopct="%1.1f%%",colors=["#69a9c5","#74a18a","#d99a55","#b86f38"],textprops={"fontsize":8,"color":"#e8eff4"},pctdistance=.68,labeldistance=1.08)
             ax.set_title("Umweltquellen – Jahresanteile")
         else:
             ax.set_axis_off();ax.text(.5,.5,"Keine Umweltwärme erfasst",ha="center",va="center",transform=ax.transAxes)
         for ax in self.axes.flat:ax.set_xlabel("Stunde")
         self.axes.flat[8].set_xlabel("Monat")
         self.axes.flat[9].set_xlabel("")
-        self.fig.suptitle("Technisches Dashboard – Wärmesimulation");self.fc.draw_idle()
+        for ax in self.axes.flat:
+            ax.set_facecolor(COPERNIKUS_COLORS["panel"])
+            ax.title.set_color(COPERNIKUS_COLORS["text"])
+            ax.xaxis.label.set_color(COPERNIKUS_COLORS["muted"])
+            ax.yaxis.label.set_color(COPERNIKUS_COLORS["muted"])
+            ax.tick_params(colors=COPERNIKUS_COLORS["muted"])
+            for spine in ax.spines.values():spine.set_color(COPERNIKUS_COLORS["line"])
+        self.fig.patch.set_facecolor(COPERNIKUS_COLORS["bg"])
+        self.fig.suptitle("COPernikus 8760 – Technisches Dashboard",color=COPERNIKUS_COLORS["text"],fontsize=14,fontweight="bold")
+        self.fc.draw_idle()
     def fill_results(self):
         df=self.engine.results
         if df.empty:return
@@ -2692,4 +2782,8 @@ def create_simulation(parent):
     return SimulationTab(parent)
 
 if __name__=="__main__":
-    root=tk.Tk();root.title("Wärmesimulation – Python");root.geometry("1600x950");nb=ttk.Notebook(root);nb.pack(fill="both",expand=True);f=ttk.Frame(nb);nb.add(f,text="Simulation");create_simulation(f);root.mainloop()
+    root=tk.Tk();root.title("COPernikus 8760 – In medio vero omnium residet Sol")
+    root.geometry("1600x950");root.minsize(1180,720);root.configure(bg=COPERNIKUS_COLORS["bg"])
+    frame=ttk.Frame(root);frame.pack(fill="both",expand=True)
+    create_simulation(frame)
+    root.mainloop()
