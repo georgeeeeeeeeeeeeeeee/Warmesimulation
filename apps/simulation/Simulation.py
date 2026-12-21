@@ -22,6 +22,24 @@ from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from apps.simulation.wp_catalog import get_model, manufacturers, models_for, performance_at, performance_surface
 
+COPERNIKUS_COLORS = {
+    "bg": "#090f1a", "panel": "#111a26", "panel_alt": "#162231",
+    "field": "#0d1521", "line": "#2b3c4d", "text": "#e8eff4",
+    "muted": "#91a1ad", "amber": "#d99a55", "copper": "#b86f38",
+    "cyan": "#69a9c5", "green": "#74a18a", "red": "#cc786e",
+}
+
+import matplotlib as mpl
+mpl.rcParams.update({
+    "figure.facecolor": COPERNIKUS_COLORS["bg"], "axes.facecolor": COPERNIKUS_COLORS["panel"],
+    "axes.edgecolor": COPERNIKUS_COLORS["line"], "axes.labelcolor": COPERNIKUS_COLORS["text"],
+    "xtick.color": COPERNIKUS_COLORS["muted"], "ytick.color": COPERNIKUS_COLORS["muted"],
+    "text.color": COPERNIKUS_COLORS["text"], "grid.color": COPERNIKUS_COLORS["line"],
+    "grid.alpha": 0.42, "legend.facecolor": COPERNIKUS_COLORS["panel"],
+    "legend.edgecolor": COPERNIKUS_COLORS["line"], "font.family": "Segoe UI",
+    "axes.titleweight": "bold",
+})
+
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 INPUT_DIR = APP_DIR / "input"
 OUTPUT_DIR = APP_DIR / "output"
@@ -1363,6 +1381,7 @@ class SimulationEngine:
 
 class SimulationTab:
     def __init__(self,parent):
+        self.configure_theme(parent)
         self.parent=parent;self.engine=SimulationEngine();self.cancel=threading.Event();self.pos={};self.selected=None;self.selected_connection=None;self.port_first=None;self.drag=None
         parent.rowconfigure(1,weight=1);parent.columnconfigure(0,weight=1)
         bar=ttk.Frame(parent,padding=6);bar.grid(row=0,column=0,sticky="ew")
@@ -1373,12 +1392,37 @@ class SimulationTab:
         ttk.Button(bar,text="Simulation starten",command=self.run).pack(side="left",padx=2)
         ttk.Button(bar,text="Abbrechen",command=lambda:self.cancel.set()).pack(side="left",padx=2)
         ttk.Button(bar,text="Ergebnisse exportieren…",command=self.export).pack(side="left",padx=2)
+        ttk.Label(bar,text="COPernikus 8760",font=("Segoe UI",12,"bold"),foreground=COPERNIKUS_COLORS["amber"]).pack(side="left",padx=(8,12))
         self.file_label=ttk.Label(bar,text="Neues Python-Projekt");self.file_label.pack(side="left",padx=8)
         self.progress=ttk.Progressbar(bar,length=150,maximum=100);self.progress.pack(side="right",padx=4)
         self.nb=ttk.Notebook(parent);self.nb.grid(row=1,column=0,sticky="nsew",padx=5,pady=4)
         self.dash=ttk.Frame(self.nb);self.schema=ttk.Frame(self.nb);self.comptab=ttk.Frame(self.nb);self.conntab=ttk.Frame(self.nb);self.restab=ttk.Frame(self.nb);self.porttab=ttk.Frame(self.nb);self.strategy_tab=ttk.Frame(self.nb)
         for f,t in [(self.dash,"Dashboard"),(self.schema,"Schema"),(self.comptab,"Komponenten"),(self.conntab,"Verbindungen"),(self.strategy_tab,"Regelstrategie"),(self.restab,"Ergebnisse"),(self.porttab,"Portwerte")]:self.nb.add(f,text=t)
         self._build_dashboard();self._build_schema();self._build_tables();self._build_port_table();self._build_strategy_tab();self.status=ttk.Label(parent,text="Komponenten im Schema anlegen und bei Bedarf Zeitreihen importieren.",padding=5,anchor="w");self.status.grid(row=2,column=0,sticky="ew")
+
+    def configure_theme(self,parent):
+        c=COPERNIKUS_COLORS
+        parent.configure(bg=c["bg"])
+        style=ttk.Style(parent)
+        try: style.theme_use("clam")
+        except Exception: pass
+        style.configure(".", background=c["bg"], foreground=c["text"], fieldbackground=c["panel"], bordercolor=c["line"], lightcolor=c["panel"], darkcolor=c["bg"])
+        style.configure("TFrame", background=c["bg"])
+        style.configure("TLabel", background=c["bg"], foreground=c["text"])
+        style.configure("TLabelframe", background=c["bg"], foreground=c["text"], bordercolor=c["line"])
+        style.configure("TLabelframe.Label", background=c["bg"], foreground=c["amber"])
+        style.configure("TButton", background=c["panel_alt"], foreground=c["text"], bordercolor=c["line"], padding=(10,6))
+        style.map("TButton", background=[("active",c["copper"]),("pressed",c["amber"])], foreground=[("active","#ffffff")])
+        style.configure("TNotebook", background=c["bg"], borderwidth=0)
+        style.configure("TNotebook.Tab", background=c["panel"], foreground=c["muted"], padding=(12,7), bordercolor=c["line"])
+        style.map("TNotebook.Tab", background=[("selected",c["panel_alt"]),("active",c["line"])], foreground=[("selected",c["amber"]),("active","#ffffff")])
+        style.configure("Treeview", background=c["field"], foreground=c["text"], fieldbackground=c["field"], bordercolor=c["line"], rowheight=24)
+        style.configure("Treeview.Heading", background=c["panel_alt"], foreground=c["amber"], bordercolor=c["line"], relief="flat", padding=(6,4))
+        style.map("Treeview", background=[("selected",c["copper"])], foreground=[("selected","#ffffff")])
+        style.configure("TEntry", fieldbackground=c["field"], foreground=c["text"], insertcolor=c["text"], bordercolor=c["line"])
+        style.configure("TCombobox", fieldbackground=c["field"], foreground=c["text"], bordercolor=c["line"])
+        style.configure("TProgressbar", background=c["amber"], troughcolor=c["panel"], bordercolor=c["line"])
+
     def _build_dashboard(self):
         ctl=ttk.Frame(self.dash,padding=5);ctl.pack(fill="x")
         ttk.Label(ctl,text="Startstunde").pack(side="left");self.start=tk.StringVar(value="1");ttk.Entry(ctl,textvariable=self.start,width=8).pack(side="left",padx=3)
@@ -2519,7 +2563,7 @@ class SimulationTab:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    root.title("Wärme, bitte! – Wärmesimulation")
+    root.title("COPernikus 8760 – In medio vero omnium residet Sol")
     root.geometry("1500x900")
     root.minsize(1100,700)
     tab = ttk.Frame(root)
