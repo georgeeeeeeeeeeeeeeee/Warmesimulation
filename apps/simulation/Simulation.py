@@ -2515,6 +2515,17 @@ class SimulationTab:
                 self._populate();win.destroy()
             except ValueError:messagebox.showerror("Rohrparameter","Länge und Rauheit müssen ≥ 0, der Innendurchmesser muss > 0 sein.",parent=win)
         ttk.Button(win,text="Speichern",command=save).grid(row=5,column=0,padx=8,pady=8);ttk.Button(win,text="Abbrechen",command=win.destroy).grid(row=5,column=1,padx=8,pady=8)
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    root.title("Wärme, bitte! – Wärmesimulation")
+    root.geometry("1500x900")
+    root.minsize(1100,700)
+    tab = ttk.Frame(root)
+    tab.pack(fill="both", expand=True)
+    SimulationTab(tab)
+    root.mainloop()
     def delete_connection(self, event=None):
         sel=self.vt.selection()
         cid=sel[0] if sel else self.selected_connection
