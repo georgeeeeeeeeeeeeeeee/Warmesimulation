@@ -1,0 +1,4 @@
+EXE=c:\Users\H109236\Warmesimulation\dist\COPernikus8760.exe
+Date=2026-12-21T17:41:18
+SourceSHA256=2346fca39982
+Size=81165624
