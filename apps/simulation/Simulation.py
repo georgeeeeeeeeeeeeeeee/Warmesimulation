@@ -1383,7 +1383,6 @@ class SimulationTab:
     def __init__(self,parent):
         self.configure_theme(parent)
         self.parent=parent;self.engine=SimulationEngine();self.cancel=threading.Event();self.pos={};self.selected=None;self.selected_connection=None;self.port_first=None;self.drag=None
-        parent.configure(bg=COPERNIKUS_COLORS["bg"])
         parent.rowconfigure(0,weight=0);parent.rowconfigure(1,weight=1);parent.columnconfigure(0,weight=0);parent.columnconfigure(1,weight=1)
 
         sidebar=tk.Frame(parent,bg="#080d16",width=190,highlightthickness=1,highlightbackground="#1d2a38")
@@ -1447,7 +1446,6 @@ class SimulationTab:
 
     def configure_theme(self,parent):
         c=COPERNIKUS_COLORS
-        parent.configure(bg=c["bg"])
         style=ttk.Style(parent)
         try: style.theme_use("clam")
         except Exception: pass
@@ -2621,16 +2619,6 @@ class SimulationTab:
             except ValueError:messagebox.showerror("Rohrparameter","Länge und Rauheit müssen ≥ 0, der Innendurchmesser muss > 0 sein.",parent=win)
         ttk.Button(win,text="Speichern",command=save).grid(row=5,column=0,padx=8,pady=8);ttk.Button(win,text="Abbrechen",command=win.destroy).grid(row=5,column=1,padx=8,pady=8)
 
-
-if __name__ == "__main__":
-    root = tk.Tk()
-    root.title("COPernikus 8760 – In medio vero omnium residet Sol")
-    root.geometry("1500x900")
-    root.minsize(1100,700)
-    tab = ttk.Frame(root)
-    tab.pack(fill="both", expand=True)
-    SimulationTab(tab)
-    root.mainloop()
     def delete_connection(self, event=None):
         sel=self.vt.selection()
         cid=sel[0] if sel else self.selected_connection
