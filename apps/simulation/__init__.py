@@ -1,0 +1,1 @@
+"""Heat and power simulation tab."""
