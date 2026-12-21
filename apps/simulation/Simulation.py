@@ -877,6 +877,7 @@ class SimulationEngine:
                     el_consumer_kw+=max(0.0,float(value))
                 else:el_consumer_kw+=max(0.0,ec.p_max_out)
             wp=gas=pth=wpel=delivered=storage_out=0.;cops=[];supply_t=[];supply_qt=[]
+            wp_cycle_fraction=np.nan
             wp_detail={};gas_detail={};pth_detail={};source_extraction={};source_temps={};storage_discharge={};storage_charge={};storage_loss={};wp_source_map={};wp_pi_values=[];wp_operation={};wp_cycle_details={};wp_cycles=[]
             def source_temperature(source):
                 normalized=_n(source.id+" "+source.typ)
@@ -1389,13 +1390,14 @@ class SimulationTab:
         sidebar.grid(row=0,column=0,rowspan=2,sticky="ns")
         sidebar.grid_propagate(False)
         brand=tk.Frame(sidebar,bg="#080d16",height=82);brand.pack(fill="x",padx=14,pady=(12,18));brand.pack_propagate(False)
-        tk.Label(brand,text="COPernikus",bg="#080d16",fg="#eef5f7",font=("Segoe UI",15,"bold")).pack(anchor="w")
+        logo_button=tk.Button(brand,text="COPernikus\n8760",bg="#080d16",fg="#eef5f7",activebackground="#080d16",activeforeground="#d99a55",bd=0,relief="flat",cursor="hand2",font=("Segoe UI",15,"bold"),justify="left",anchor="w")
+        logo_button.pack(fill="x")
         tk.Label(brand,text="8760",bg="#080d16",fg="#d99a55",font=("Segoe UI",11,"bold")).pack(anchor="w")
         tk.Label(brand,text="ENERGY SYSTEM SIMULATION",bg="#080d16",fg="#71818e",font=("Segoe UI",7,"bold")).pack(anchor="w",pady=(4,0))
 
         nav_items=[
-            ("Dashboard","dashboard",0),("Modell","schema",1),("Komponenten","components",2),("Eingabedaten","inputs",3),
-            ("Simulation","simulation",4),("Ergebnisse","results",5),("Auswertungen","strategy",6),("Einstellungen","settings",7)
+            ("Dashboard","dashboard",0),("Modell","schema",1),("Komponenten","components",2),
+            ("Simulation","simulation",3),("Ergebnisse","results",4),("Regelung","strategy",5),("Verbindungen","settings",6)
         ]
         self.nav_buttons={}
 
@@ -1410,30 +1412,24 @@ class SimulationTab:
 
         bar=ttk.Frame(main,padding=(10,6));bar.grid(row=1,column=0,sticky="new")
         bar.configure(style="Header.TFrame")
-        ttk.Button(bar,text="Neues Projekt",command=self.new_project).pack(side="left",padx=2)
-        ttk.Button(bar,text="Projekt öffnen…",command=self.open_project).pack(side="left",padx=2)
-        ttk.Button(bar,text="Projekt speichern…",command=self.save_project).pack(side="left",padx=2)
-        ttk.Button(bar,text="Lastgang/Temperaturen importieren…",command=self.import_timeseries).pack(side="left",padx=2)
-        ttk.Button(bar,text="Simulation starten",command=self.run).pack(side="left",padx=2)
+        ttk.Button(bar,text="Simulation starten",style="Accent.TButton",command=self.run).pack(side="left",padx=(4,8))
         ttk.Button(bar,text="Abbrechen",command=lambda:self.cancel.set()).pack(side="left",padx=2)
-        ttk.Button(bar,text="Ergebnisse exportieren…",command=self.export).pack(side="left",padx=2)
-        ttk.Label(bar,text="COPernikus 8760",font=("Segoe UI",12,"bold"),foreground=COPERNIKUS_COLORS["amber"]).pack(side="left",padx=(8,12))
         self.file_label=ttk.Label(bar,text="Neues Python-Projekt");self.file_label.pack(side="left",padx=8)
         self.progress=ttk.Progressbar(bar,length=150,maximum=100);self.progress.pack(side="right",padx=4)
         self.nb=ttk.Notebook(main);self.nb.grid(row=2,column=0,sticky="nsew",padx=10,pady=(4,8))
         self.dash=ttk.Frame(self.nb);self.schema=ttk.Frame(self.nb);self.comptab=ttk.Frame(self.nb);self.conntab=ttk.Frame(self.nb);self.restab=ttk.Frame(self.nb);self.porttab=ttk.Frame(self.nb);self.strategy_tab=ttk.Frame(self.nb)
-        for f,t in [(self.dash,"Dashboard"),(self.schema,"Schema"),(self.comptab,"Komponenten"),(self.conntab,"Verbindungen"),(self.strategy_tab,"Regelstrategie"),(self.restab,"Ergebnisse"),(self.porttab,"Portwerte")]:self.nb.add(f,text=t)
+        for f,t in [(self.dash,"Dashboard"),(self.schema,"Schema"),(self.comptab,"Komponenten"),(self.conntab,"Verbindungen"),(self.strategy_tab,"Regelung"),(self.restab,"Ergebnisse"),(self.porttab,"Portwerte")]:self.nb.add(f,text=t)
         self._build_dashboard();self._build_schema();self._build_tables();self._build_port_table();self._build_strategy_tab()
         self.status=ttk.Label(main,text="  Komponenten im Schema anlegen und bei Bedarf Zeitreihen importieren.",padding=7,anchor="w");self.status.grid(row=3,column=0,sticky="ew")
 
-        frame_by_key={"dashboard":self.dash,"schema":self.schema,"components":self.comptab,"inputs":self.comptab,"simulation":self.dash,"results":self.restab,"strategy":self.strategy_tab,"settings":self.conntab}
+        frame_by_key={"dashboard":self.dash,"schema":self.schema,"components":self.comptab,"simulation":self.dash,"results":self.restab,"strategy":self.strategy_tab,"settings":self.conntab}
         def select_nav(key):
             for nav_key,button in self.nav_buttons.items():
                 active=nav_key==key
                 button.configure(bg="#1a2633" if active else "#080d16",fg="#d99a55" if active else "#9aa8b3",highlightthickness=1 if active else 0,highlightbackground="#d99a55")
             self.nb.select(frame_by_key[key])
 
-        icons={"dashboard":"▦","schema":"⌘","components":"◫","inputs":"▤","simulation":"▷","results":"◈","strategy":"≋","settings":"⚙"}
+        icons={"dashboard":"▦","schema":"⌘","components":"◫","simulation":"▷","results":"◈","strategy":"≋","settings":"⌁"}
         nav_container=tk.Frame(sidebar,bg="#080d16");nav_container.pack(fill="x")
         self.nav_buttons={}
         for label,key,_index in nav_items:
@@ -1442,6 +1438,16 @@ class SimulationTab:
         tk.Label(sidebar,text="SYSTEM",bg="#080d16",fg="#52616d",font=("Segoe UI",7,"bold")).pack(anchor="w",padx=20,pady=(18,4))
         tk.Label(sidebar,text="●  Modell gültig",bg="#080d16",fg="#74a18a",font=("Segoe UI",8)).pack(anchor="w",padx=20,pady=5)
         tk.Label(sidebar,text="8760 h",bg="#080d16",fg="#91a1ad",font=("Segoe UI",8)).pack(anchor="w",padx=20,pady=2)
+        project_menu=tk.Menu(brand,tearoff=0,bg="#111a26",fg="#e8eff4",activebackground="#d99a55",activeforeground="#0b121d",borderwidth=0)
+        project_menu.add_command(label="Neues Projekt",command=self.new_project)
+        project_menu.add_command(label="Projekt öffnen…",command=self.open_project)
+        project_menu.add_command(label="Projekt speichern…",command=self.save_project)
+        project_menu.add_separator()
+        project_menu.add_command(label="Lastgang / Temperaturen importieren…",command=self.import_timeseries)
+        project_menu.add_command(label="Ergebnisse exportieren…",command=self.export)
+        def open_project_menu(event=None):
+            project_menu.tk_popup(logo_button.winfo_rootx(),logo_button.winfo_rooty()+logo_button.winfo_height())
+        logo_button.configure(command=open_project_menu)
         select_nav("dashboard")
 
     def configure_theme(self,parent):
@@ -1456,6 +1462,8 @@ class SimulationTab:
         style.configure("TLabelframe", background=c["bg"], foreground=c["text"], bordercolor=c["line"])
         style.configure("TLabelframe.Label", background=c["bg"], foreground=c["amber"])
         style.configure("TButton", background=c["panel_alt"], foreground=c["text"], bordercolor=c["line"], padding=(10,6))
+        style.configure("Accent.TButton", background=c["copper"], foreground="#fffaf3", bordercolor=c["amber"], padding=(14,8), font=("Segoe UI",10,"bold"))
+        style.map("Accent.TButton", background=[("active",c["amber"]),("pressed",c["copper"])], foreground=[("active","#ffffff")])
         style.map("TButton", background=[("active",c["copper"]),("pressed",c["amber"])], foreground=[("active","#ffffff")])
         style.configure("TNotebook", background=c["bg"], borderwidth=0)
         style.layout("TNotebook.Tab", [])
@@ -2341,6 +2349,22 @@ class SimulationTab:
                            "Speichervolumen gilt für Wärmespeicher, kWh-Kapazität ausschließlich für Batterien.",
                   wraplength=440,justify="left").grid(row=len(fields),column=0,columnspan=2,sticky="w",padx=8,pady=6)
         extra_rows=1
+        if kind=="WP":
+            completeness=tk.StringVar(value="")
+            def refresh_wp_completeness(_event=None):
+                missing=[]
+                if not vars["manufacturer"].get().strip():missing.append("Hersteller")
+                if not vars["model"].get().strip():missing.append("Fabrikat/Modell")
+                if float(vars["p_max_out"].get().replace(',','.') or 0)<=0:missing.append("Max. Heizleistung")
+                if not vars["source_type"].get().strip():missing.append("Quellkreis")
+                completeness.set("Vollständig" if not missing else "Fehlt: "+", ".join(missing))
+            ttk.Label(win,textvariable=completeness,foreground="#d99a55",wraplength=440,justify="left").grid(row=len(fields)+1,column=0,columnspan=2,sticky="w",padx=8,pady=4)
+            extra_rows=2
+            for key in ("manufacturer","model","source_type","p_max_out"):
+                if key in widgets:
+                    widgets[key].bind("<<ComboboxSelected>>",refresh_wp_completeness)
+                    if isinstance(widgets[key],ttk.Entry):widgets[key].bind("<KeyRelease>",refresh_wp_completeness)
+            refresh_wp_completeness()
         if kind=="WP" and c.manufacturer and c.model:
             spec=get_model(c.manufacturer,c.model)
             if spec:
@@ -2351,6 +2375,14 @@ class SimulationTab:
                 extra_rows=2
         def save():
             try:
+                if kind=="WP":
+                    missing=[]
+                    if not vars["manufacturer"].get().strip():missing.append("Hersteller")
+                    if not vars["model"].get().strip():missing.append("Fabrikat/Modell")
+                    if not vars["source_type"].get().strip():missing.append("Quellkreis")
+                    if float(vars["p_max_out"].get().replace(',','.') or 0)<=0:missing.append("Max. Heizleistung größer als 0 kW")
+                    if missing:
+                        messagebox.showwarning("Wärmepumpe unvollständig","Vor dem Speichern fehlen:\n\n• "+"\n• ".join(missing),parent=win);return
                 for _,key,_ in fields:
                     if key in {"runtime_start","runtime_end","maintenance_start","maintenance_end"}:
                         month_var,day_var=vars[key]
@@ -2633,16 +2665,79 @@ class SimulationTab:
             if c.id==sel[0]:c.active=not c.active
         self._populate();self.draw()
     def run(self):
-        if self.engine.inputs.empty:messagebox.showinfo("Simulation","Bitte zuerst einen Lastgang oder Temperaturzeitreihen importieren.");return
-        if not self.engine.components:messagebox.showinfo("Simulation","Bitte zuerst Komponenten im Tab Schema anlegen.");return
+        missing=[]
+        if self.engine.inputs.empty:
+            missing.append("Keine Lastgang- oder Temperaturzeitreihen geladen")
+        if not self.engine.components:
+            missing.append("Keine Komponenten angelegt")
+        active_by_kind={kind for kind in (c.kind for c in self.engine.components if c.aktiv)}
+        if "WP" in active_by_kind:
+            for wp in (c for c in self.engine.components if c.aktiv and c.kind=="WP"):
+                if not wp.manufacturer:
+                    missing.append(f"Wärmepumpe '{wp.id}': Hersteller fehlt")
+                if not wp.model:
+                    missing.append(f"Wärmepumpe '{wp.id}': Fabrikat/Modell fehlt")
+                if wp.p_max_out<=0:
+                    missing.append(f"Wärmepumpe '{wp.id}': Max. Heizleistung fehlt oder ist 0 kW")
+                if not wp.source_type:
+                    missing.append(f"Wärmepumpe '{wp.id}': Quellkreis fehlt")
+        if "Verbraucher" not in active_by_kind:
+            missing.append("Kein aktiver Verbraucher vorhanden")
+        if not any(c.kind=="Quelle" and c.aktiv for c in self.engine.components):
+            missing.append("Keine aktive Wärmequelle (Luft, Geothermie oder Wasser) vorhanden")
+        if not self.engine.connections:
+            missing.append("Keine Verbindungen zwischen Komponenten vorhanden")
+        for consumer in (c for c in self.engine.components if c.aktiv and c.kind=="Verbraucher"):
+            if consumer.p_max_out<=0:
+                missing.append(f"Verbraucher '{consumer.id}': Wärmeleistung fehlt oder ist 0 kW")
+            if not consumer.lastgang:
+                missing.append(f"Verbraucher '{consumer.id}': Last-/Temperaturspalte fehlt")
+        if missing:
+            unique_missing=list(dict.fromkeys(missing))
+            messagebox.showwarning("Simulation nicht ausführbar","Bitte zuerst ergänzen:\n\n• "+"\n• ".join(unique_missing),parent=self.parent);return
         self.cancel.clear();self.progress.configure(value=0);self.status.configure(text="Simulation läuft …")
+        self.animation_window=tk.Toplevel(self.parent);self.animation_window.title("COPernikus berechnet")
+        self.animation_window.geometry("360x210");self.animation_window.resizable(False,False)
+        self.animation_window.configure(bg="#090f1a");self.animation_window.transient(self.parent)
+        tk.Label(self.animation_window,text="COPernikus 8760",bg="#090f1a",fg="#eef5f7",font=("Segoe UI",16,"bold")).pack(pady=(18,4))
+        tk.Label(self.animation_window,text="Die Wärme wird gerade um die Sonne sortiert…",bg="#090f1a",fg="#d99a55",font=("Segoe UI",9)).pack(pady=(0,10))
+        orbit=tk.Canvas(self.animation_window,width=280,height=70,bg="#090f1a",highlightthickness=0);orbit.pack()
+        orbit.create_oval(112,17,168,53,outline="#69a9c5",width=2)
+        orbit.create_oval(130,27,150,47,fill="#d99a55",outline="#f7d08d",width=2)
+        dots=[]
+        dots.append(orbit.create_oval(108,31,116,39,fill="#69a9c5",outline=""))
+        dots.append(orbit.create_oval(164,31,172,39,fill="#d99a55",outline=""))
+        angle=[0]
+        def animate():
+            if not hasattr(self,"animation_window") or not self.animation_window.winfo_exists():return
+            angle[0]=(angle[0]+8)%360
+            cx,cy=140,35;r=54
+            import math
+            x=cx+r*math.cos(math.radians(angle[0]));y=cy+r*math.sin(math.radians(angle[0]))*.55
+            orbit.coords(dots[0],x-4,y-4,x+4,y+4)
+            x2=cx-r*math.cos(math.radians(angle[0]));y2=cy-r*math.sin(math.radians(angle[0]))*.55
+            orbit.coords(dots[1],x2-4,y2-4,x2+4,y2+4)
+            orbit.after(60,animate)
+        animate()
         def progress(done,total):self.parent.after(0,lambda:self.progress.configure(value=100*done/max(1,total)))
         def worker():
             try:r=self.engine.run(progress,self.cancel);self.parent.after(0,lambda:self.done(r,None))
-            except Exception as e:self.parent.after(0,lambda:self.done(None,(str(e),traceback.format_exc())))
+            except Exception as e:
+                message="Die Berechnung konnte nicht abgeschlossen werden."
+                technical=str(e).strip()
+                if "cycle_fraction" in technical:
+                    message="Wärmepumpen-Taktanteil konnte nicht berechnet werden. Bitte Fabrikat und Mindestleistung der Wärmepumpe prüfen."
+                elif technical:
+                    message=f"Die Berechnung konnte nicht abgeschlossen werden: {technical}"
+                if isinstance(e,UnboundLocalError):
+                    message="Interne Berechnungsvariable fehlt. Bitte Projekt neu laden und erneut prüfen."
+                self.parent.after(0,lambda:self.done(None,(message,traceback.format_exc())))
         threading.Thread(target=worker,daemon=True).start()
     def done(self,r,error):
-        if error:messagebox.showerror("Simulation",error[0]+"\n\n"+error[1]);return
+        if getattr(self,"animation_window",None) and self.animation_window.winfo_exists():
+            self.animation_window.destroy();self.animation_window=None
+        if error:
+            messagebox.showerror("Simulation nicht ausführbar",error[0],parent=self.parent);return
         self.update_kpis(r)
         self.plot();self.fill_results();self.fill_ports();self.status.configure(text=f"Simulation beendet: {len(r)} Stunden berechnet.");self.nb.select(self.dash)
         if self.engine.warnings:messagebox.showwarning("Modellhinweise","\n".join("• "+w for w in self.engine.warnings[:10]))
