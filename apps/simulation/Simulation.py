@@ -1450,6 +1450,15 @@ class SimulationTab:
         logo_button.configure(command=open_project_menu)
         select_nav("dashboard")
 
+    def configure_toplevel(self, window):
+        c=COPERNIKUS_COLORS
+        window.configure(bg=c["bg"])
+        style=ttk.Style(window)
+        style.configure("Dialog.TFrame", background=c["bg"])
+        style.configure("Dialog.TLabel", background=c["bg"], foreground=c["text"])
+        style.configure("Dialog.TButton", background=c["panel_alt"], foreground=c["text"], bordercolor=c["line"], padding=(10,6))
+        style.map("Dialog.TButton", background=[("active",c["copper"]),("pressed",c["amber"])], foreground=[("active","#ffffff")])
+
     def configure_theme(self,parent):
         c=COPERNIKUS_COLORS
         style=ttk.Style(parent)
@@ -1502,7 +1511,8 @@ class SimulationTab:
         self.fc=FigureCanvasTkAgg(self.fig,master=self.dash);self.fc.get_tk_widget().pack(fill="both",expand=True)
         tb=NavigationToolbar2Tk(self.fc,self.dash,pack_toolbar=False);tb.update();tb.pack(side="bottom",fill="x")
     def choose_pv_site(self):
-        win=tk.Toplevel(self.parent);win.title("PV-Standort auswählen");win.geometry("900x640");win.transient(self.parent)
+        win=tk.Toplevel(self.parent);win.title("PV-Standort auswählen");self.configure_toplevel(win)
+        win.geometry("900x640");win.transient(self.parent)
         coords=tk.StringVar(value=f"{self.engine.site_latitude:.5f}, {self.engine.site_longitude:.5f}")
         ttk.Label(win,text="Geo-Basiskarte anklicken, um den Standort der PV-Anlage zu setzen.").pack(anchor="w",padx=10,pady=6)
         map_widget=TkinterMapView(win,width=880,height=530,corner_radius=0)
@@ -1541,10 +1551,10 @@ class SimulationTab:
         ttk.Button(side,text="Verbindungen löschen",command=self.clear_connections).pack(fill="x",pady=3)
         ttk.Label(side,text="Komponenten ziehen und Ports anklicken, um zu verbinden.\nWP/Speicher: vier Anschlüsse; Pumpe: ein Eingang und ein Ausgang; Quelle/Verbraucher: genau ein VL und ein RL.",wraplength=190,justify="left").pack(anchor="w",pady=8)
         canvas_frame=ttk.Frame(self.schema);canvas_frame.pack(side="left",fill="both",expand=True)
-        self.cv=tk.Canvas(canvas_frame,bg="#fafafa",highlightthickness=1,highlightbackground="#cbd5e1",xscrollincrement=25,yscrollincrement=25)
+        self.cv=tk.Canvas(canvas_frame,bg="#17202a",highlightthickness=1,highlightbackground="#354453",xscrollincrement=25,yscrollincrement=25)
         self.hscroll=ttk.Scrollbar(canvas_frame,orient="horizontal",command=self.cv.xview)
         self.vscroll=ttk.Scrollbar(canvas_frame,orient="vertical",command=self.cv.yview)
-        self.cv.configure(xscrollcommand=self.hscroll.set,yscrollcommand=self.vscroll.set)
+        self.cv.configure(xscrollcommand=self.hscroll.set,yscrollcommand=self.vscroll.set,bg="#17202a")
         self.cv.grid(row=0,column=0,sticky="nsew");self.vscroll.grid(row=0,column=1,sticky="ns");self.hscroll.grid(row=1,column=0,sticky="ew")
         canvas_frame.rowconfigure(0,weight=1);canvas_frame.columnconfigure(0,weight=1)
         self.cv.bind("<Button-1>",self.click);self.cv.bind("<Double-Button-1>",self.edit_component_from_schema)
@@ -1678,9 +1688,9 @@ class SimulationTab:
 
         # Hintergrundraster
         for x in range(15, width, 25):
-            self.cv.create_line(x, 0, x, height, fill="#edf0f4", tags=("grid",))
+            self.cv.create_line(x, 0, x, height, fill="#354453", width=1, tags=("grid",))
         for y in range(15, height, 25):
-            self.cv.create_line(0, y, width, y, fill="#edf0f4", tags=("grid",))
+            self.cv.create_line(0, y, width, y, fill="#354453", width=1, tags=("grid",))
 
         def position(name):
             if name in self.pos:
@@ -1752,7 +1762,7 @@ class SimulationTab:
             endpoint_kinds={_base(conn.from_component,ids):next((cc.kind for cc in self.engine.components if cc.id==_base(conn.from_component,ids)),""),
                             _base(conn.to_component,ids):next((cc.kind for cc in self.engine.components if cc.id==_base(conn.to_component,ids)),"")}
             is_source_side=any(("SRC" in str(p).upper()) for p in (conn.from_port,conn.to_port)) or ("Quelle" in endpoint_kinds.values() and "WP" in endpoint_kinds.values())
-            line_color = {"VL": "#f28b82" if is_source_side else "#d62828", "RL": "#78b7f0" if is_source_side else "#2474c7", "EL": "#e5b800"}.get(medium, "#64748b")
+            line_color = {"VL": "#ff9a5c" if is_source_side else "#ff6b35", "RL": "#66c7d9" if is_source_side else "#3ca6d8", "EL": "#f0c95a"}.get(medium, "#91a1ad")
             # Automatisches orthogonales Routing: kurze Wege, wenige Knicke und
             # Strafkosten für Kollisionen/Kreuzungen. Leitungen von rechts nach links
             # werden nicht mehr pauschal außen herum geführt.
@@ -1856,10 +1866,10 @@ class SimulationTab:
 
         # Polysun-inspirierte P&ID-Symbole: technische Silhouetten statt Standardkästen.
         colors = {
-            "WP": "#f8fafc", "Speicher": "#f8fafc", "Verbraucher": "#fffdf7",
-            "Gas": "#fffafa", "Quelle": "#f8fbff", "PtH": "#fffdf7",
-            "Pumpe": "#f8fafc", "Knoten": "#f1f5f9", "PV": "#fefce8",
-            "Batterie": "#f0fdf4", "Stromverbraucher": "#fff7ed", "Netz": "#fefce8"
+            "WP": "#263746", "Speicher": "#263746", "Verbraucher": "#2b3a42",
+            "Gas": "#3a3028", "Quelle": "#243744", "PtH": "#3a3028",
+            "Pumpe": "#263746", "Knoten": "#263746", "PV": "#27404a",
+            "Batterie": "#263b36", "Stromverbraucher": "#3a3028", "Netz": "#33351f"
         }
         self.port_items = {}
         for name, (x, y) in self.pos.items():
@@ -1868,18 +1878,18 @@ class SimulationTab:
             if not c:
                 continue
             kind = c.kind
-            outline = "#2563eb" if name == self.selected else "#475569"
-            ink = "#243247"
+            outline = "#d99a55" if name == self.selected else "#91a1ad"
+            ink = "#eef5f7"
             fill = colors.get(kind, "#f8fafc")
             tag = ("comp", name)
 
             if kind == "Pumpe":
                 # Inline-Umwälzpumpe: exakt ein Ein- und ein Ausgang.
-                self.cv.create_line(x, y+23, x+100, y+23, fill="#64748b", width=3, tags=tag)
+                self.cv.create_line(x, y+23, x+100, y+23, fill="#91a1ad", width=3, tags=tag)
                 self.cv.create_oval(x+31, y+4, x+69, y+42, fill="#eef2ff", outline=outline, width=2, tags=tag)
                 self.cv.create_polygon(x+41, y+13, x+41, y+33, x+60, y+23, fill="#2563eb", outline="#1d4ed8", tags=tag)
                 self.cv.create_text(x+50, y-8, text=c.id, anchor="s", font=("Segoe UI", 8, "bold"), fill=ink, tags=tag)
-                self.cv.create_text(x+50, y+49, text=f"{c.dp_nom_kpa:g} kPa · η {c.eta_pump:g}", anchor="n", font=("Segoe UI", 7), fill="#475569", tags=tag)
+                self.cv.create_text(x+50, y+49, text=f"{c.dp_nom_kpa:g} kPa · η {c.eta_pump:g}", anchor="n", font=("Segoe UI", 7), fill="#d7e2ea", tags=tag)
 
             elif kind == "Speicher":
                 # Vertikaler Speicher mit gewölbten Enden und thermischer Schichtung.
@@ -1900,17 +1910,17 @@ class SimulationTab:
                 self.cv.create_rectangle(x+9, y+2, x+91, y+44, fill="#f1f5f9", outline=outline, width=2, tags=tag)
                 self.cv.create_rectangle(x+13, y+6, x+87, y+14, fill="#cf3f3f", outline="", tags=tag)
                 self.cv.create_rectangle(x+13, y+32, x+87, y+40, fill="#347fc1", outline="", tags=tag)
-                self.cv.create_oval(x+20, y+15, x+42, y+32, fill="#ffffff", outline="#475569", width=1, tags=tag)
+                self.cv.create_oval(x+20, y+15, x+42, y+32, fill="#ffffff", outline="#d7e2ea", width=1, tags=tag)
                 self.cv.create_polygon(x+26, y+18, x+26, y+29, x+37, y+23.5, fill="#334155", outline="#334155", tags=tag)
                 # Wärmetauscher-/Kältekreis als stilisierte Rohrschlange
                 self.cv.create_line(x+49, y+17, x+57, y+17, x+57, y+22, x+65, y+22, x+65, y+17, x+73, y+17,
-                                    fill="#64748b", width=1.5, tags=tag)
+                                    fill="#91a1ad", width=1.5, tags=tag)
                 self.cv.create_text(x+61, y+28, text="WP", font=("Segoe UI", 7, "bold"), fill=ink, tags=tag)
                 self.cv.create_text(x+50, y-7, text=c.id, anchor="s", font=("Segoe UI", 8, "bold"), fill=ink, tags=tag)
 
             elif kind == "Verbraucher":
                 # Verbraucher als Heizflächen-/Gebäudekreis-Symbol.
-                self.cv.create_line(x+8, y+23, x+92, y+23, fill="#64748b", width=2, tags=tag)
+                self.cv.create_line(x+8, y+23, x+92, y+23, fill="#91a1ad", width=2, tags=tag)
                 self.cv.create_rectangle(x+22, y+7, x+78, y+39, fill="#fff7ed", outline=outline, width=1.5, tags=tag)
                 for xx in (x+29, x+38, x+47, x+56, x+65, x+74):
                     self.cv.create_line(xx, y+10, xx, y+36, fill="#d97706", width=2, tags=tag)
@@ -1935,10 +1945,10 @@ class SimulationTab:
                     other_medium = _medium(other_port)
                     if other_medium in {"VL","RL","EL"}: attached.append(other_medium)
                 if "EL" in attached and not ("VL" in attached or "RL" in attached):
-                    self.cv.create_oval(x+43,y+18,x+57,y+32,fill="#e5b800",outline="#475569",width=1.5,tags=tag)
+                    self.cv.create_oval(x+43,y+18,x+57,y+32,fill="#e5b800",outline="#d7e2ea",width=1.5,tags=tag)
                 elif "VL" in attached and "RL" in attached:
-                    self.cv.create_arc(x+43,y+18,x+57,y+32,start=90,extent=180,style=tk.PIESLICE,fill="#d62828",outline="#475569",width=1.5,tags=tag)
-                    self.cv.create_arc(x+43,y+18,x+57,y+32,start=270,extent=180,style=tk.PIESLICE,fill="#2474c7",outline="#475569",width=1.5,tags=tag)
+                    self.cv.create_arc(x+43,y+18,x+57,y+32,start=90,extent=180,style=tk.PIESLICE,fill="#d62828",outline="#d7e2ea",width=1.5,tags=tag)
+                    self.cv.create_arc(x+43,y+18,x+57,y+32,start=270,extent=180,style=tk.PIESLICE,fill="#2474c7",outline="#d7e2ea",width=1.5,tags=tag)
                 else:
                     node_color = "#d62828" if "VL" in attached else ("#2474c7" if "RL" in attached else "#aab4c0")
                     self.cv.create_oval(x+43,y+18,x+57,y+32,fill=node_color,outline=outline,width=2,tags=tag)
@@ -1955,7 +1965,7 @@ class SimulationTab:
 
             elif kind == "Batterie":
                 self.cv.create_rectangle(x+22,y+7,x+78,y+39,fill="#ecfdf5",outline=outline,width=2,tags=tag)
-                self.cv.create_rectangle(x+40,y+3,x+60,y+7,fill="#64748b",outline=outline,tags=tag)
+                self.cv.create_rectangle(x+40,y+3,x+60,y+7,fill="#91a1ad",outline=outline,tags=tag)
                 self.cv.create_line(x+50,y+13,x+50,y+22,fill="#15803d",width=3,tags=tag)
                 self.cv.create_line(x+44,y+17,x+56,y+17,fill="#15803d",width=2,tags=tag)
                 self.cv.create_line(x+50,y+25,x+50,y+33,fill="#15803d",width=3,tags=tag)
@@ -1972,12 +1982,12 @@ class SimulationTab:
 
             elif kind == "Quelle":
                 # Wärmequelle: Erdwärmesonde als Standard, ID bleibt separat beschriftet.
-                self.cv.create_line(x+50, y+2, x+50, y+42, fill="#64748b", width=3, tags=tag)
+                self.cv.create_line(x+50, y+2, x+50, y+42, fill="#91a1ad", width=3, tags=tag)
                 self.cv.create_line(x+39, y+7, x+39, y+37, fill="#2f86c9", width=2, tags=tag)
                 self.cv.create_line(x+61, y+7, x+61, y+37, fill="#cf4545", width=2, tags=tag)
-                self.cv.create_line(x+39, y+7, x+50, y+7, x+50, y+37, x+61, y+37, fill="#64748b", width=1.5, tags=tag)
+                self.cv.create_line(x+39, y+7, x+50, y+7, x+50, y+37, x+61, y+37, fill="#91a1ad", width=1.5, tags=tag)
                 self.cv.create_text(x+50, y-7, text=c.id, anchor="s", font=("Segoe UI", 8, "bold"), fill=ink, tags=tag)
-                self.cv.create_text(x+50, y+48, text="Quelle", anchor="n", font=("Segoe UI", 7), fill="#475569", tags=tag)
+                self.cv.create_text(x+50, y+48, text="Quelle", anchor="n", font=("Segoe UI", 7), fill="#d7e2ea", tags=tag)
 
             elif kind == "Gas":
                 # Wärmeerzeuger mit Brennerflamme und Abgasstutzen.
@@ -1989,7 +1999,7 @@ class SimulationTab:
 
             elif kind == "PtH":
                 # Elektrischer Inline-Heizstab mit Widerstandssymbol.
-                self.cv.create_line(x+5, y+23, x+95, y+23, fill="#64748b", width=3, tags=tag)
+                self.cv.create_line(x+5, y+23, x+95, y+23, fill="#91a1ad", width=3, tags=tag)
                 self.cv.create_rectangle(x+23, y+9, x+77, y+37, fill="#fff7ed", outline=outline, width=1.5, tags=tag)
                 self.cv.create_line(x+29, y+23, x+36, y+15, x+44, y+31, x+52, y+15, x+60, y+31, x+68, y+15, x+72, y+23,
                                     fill="#d97706", width=2, tags=tag)
@@ -2278,11 +2288,12 @@ class SimulationTab:
                            ("Max. Luft-Regeneration [kW]","ground_regen_max_kw",c.ground_regen_max_kw),
                            ("Ungestörte Bodentemperatur [°C]","ground_initial_temp_c",c.ground_initial_temp_c)]
 
-        win=tk.Toplevel(self.parent);win.title(f"Komponente bearbeiten – {c.id}")
+        win=tk.Toplevel(self.parent);win.title(f"Komponente bearbeiten – {c.id}");self.configure_toplevel(win)
+
         win.transient(self.parent);win.grab_set();vars={};widgets={}
         demand_options=[""]+list(self.engine.inputs.columns)
         for i,(label,key,val) in enumerate(fields):
-            ttk.Label(win,text=label).grid(row=i,column=0,sticky="w",padx=8,pady=3)
+            ttk.Label(win,text=label,style="Dialog.TLabel").grid(row=i,column=0,sticky="w",padx=8,pady=3)
             vars[key]=tk.StringVar(value=str(val))
             if key=="lastgang":
                 widget=ttk.Combobox(win,textvariable=vars[key],values=demand_options,state="readonly",width=24)
@@ -2447,7 +2458,7 @@ class SimulationTab:
 
     def edit_consumer_curve(self, component, parent=None):
         parent=parent or self.parent
-        win=tk.Toplevel(parent);win.title(f"Fahrkurve – {component.id}");win.transient(parent);win.grab_set();win.resizable(False,False)
+        win=tk.Toplevel(parent);win.title(f"Fahrkurve – {component.id}");self.configure_toplevel(win);win.transient(parent);win.grab_set();win.resizable(False,False)
         mode=tk.StringVar(value=getattr(component,"temperature_curve_mode","fixed") if getattr(component,"temperature_curve_mode","fixed") in {"fixed","outdoor"} else "fixed")
         initial=[float(component.t_max_out if component.t_max_out>0 else 75.0)]*12
         raw=getattr(component,"monthly_supply_temperatures","")
@@ -2505,7 +2516,7 @@ class SimulationTab:
 
     def show_consumer_curve_preview(self, component, parent=None):
         parent=parent or self.parent
-        win=tk.Toplevel(parent);win.title(f"Fahrkurve – {component.id}");win.transient(parent);win.geometry("720x420")
+        win=tk.Toplevel(parent);win.title(f"Fahrkurve – {component.id}");self.configure_toplevel(win);win.transient(parent);win.geometry("720x420")
         fig=Figure(figsize=(7.2,4.0),dpi=90)
         ax=fig.subplots();canvas=FigureCanvasTkAgg(fig,master=win);canvas.get_tk_widget().pack(fill="both",expand=True)
         if getattr(component,"temperature_curve_mode","fixed") == "outdoor":
@@ -2537,7 +2548,7 @@ class SimulationTab:
         if surface is None:return
         previous_grab=parent.grab_current()
         if previous_grab:previous_grab.grab_release()
-        win=tk.Toplevel(parent);win.title(f"Performance – {manufacturer} {model}");win.geometry("1180x820");win.transient(parent)
+        win=tk.Toplevel(parent);win.title(f"Performance – {manufacturer} {model}");self.configure_toplevel(win);win.geometry("1180x820");win.transient(parent)
         def close_performance():
             win.destroy()
             if parent.winfo_exists():parent.grab_set()
@@ -2627,7 +2638,7 @@ class SimulationTab:
             messagebox.showinfo("Rohrparameter","Bitte zuerst eine Verbindung auswählen.");return
         c=next((x for x in self.engine.connections if x.id==sel[0]),None)
         if c is None:return
-        win=tk.Toplevel(self.parent);win.title(f"Rohrparameter – {c.id}");win.transient(self.parent);win.grab_set()
+        win=tk.Toplevel(self.parent);win.title(f"Rohrparameter – {c.id}");self.configure_toplevel(win);win.transient(self.parent);win.grab_set()
         fields=[("Rohrlänge [m]","length_m",c.length_m),("Innendurchmesser [mm]","diameter_mm",c.diameter_mm),("Absolute Rauheit [mm]","roughness_mm",c.roughness_mm)]
         vars_={}
         ttk.Label(win,text="Nennweite (DN – Auswahl setzt typischen Innendurchmesser)").grid(row=0,column=0,sticky="w",padx=8,pady=5)
@@ -2696,7 +2707,7 @@ class SimulationTab:
             unique_missing=list(dict.fromkeys(missing))
             messagebox.showwarning("Simulation nicht ausführbar","Bitte zuerst ergänzen:\n\n• "+"\n• ".join(unique_missing),parent=self.parent);return
         self.cancel.clear();self.progress.configure(value=0);self.status.configure(text="Simulation läuft …")
-        self.animation_window=tk.Toplevel(self.parent);self.animation_window.title("COPernikus berechnet")
+        self.animation_window=tk.Toplevel(self.parent);self.animation_window.title("COPernikus berechnet");self.configure_toplevel(self.animation_window)
         self.animation_window.geometry("360x210");self.animation_window.resizable(False,False)
         self.animation_window.configure(bg="#090f1a");self.animation_window.transient(self.parent)
         tk.Label(self.animation_window,text="COPernikus 8760",bg="#090f1a",fg="#eef5f7",font=("Segoe UI",16,"bold")).pack(pady=(18,4))
