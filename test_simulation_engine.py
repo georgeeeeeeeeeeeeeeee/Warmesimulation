@@ -321,6 +321,17 @@ class SimulationEngineTests(unittest.TestCase):
         network_temperature = target if delivered > 0 else 35.0
         self.assertEqual(network_temperature, target)
 
+    def test_heat_exchanger_separates_hydraulic_circuits(self):
+        engine = self.make_engine(1)
+        exchanger = Component('WT1', 'Wärmetauscher', True, 1, p_max_out=500.0, eta_pump=0.90, t_init=110.0, t_max_out=90.0)
+        engine.components.append(exchanger)
+        engine.connections.append(Connection('W1', 'Gas1', 'VL', 'WT1', 'PRIMARY_VL'))
+        engine.connections.append(Connection('W2', 'WT1', 'SECONDARY_VL', 'Verbraucher', 'VL'))
+        gas = Component('Gas1', 'Gas', True, 1, p_max_out=1000.0, t_max_out=120.0)
+        engine.components.append(gas)
+        result = engine.run()
+        self.assertLessEqual(result['T_VL [°C]'].max(), 90.0)
+
     def test_network_temperature_never_exceeds_target(self):
         supply = [(100.0, 60.0), (1000.0, 125.0)]
         mixed, bypass = SimulationEngine.mix_network_supply(supply, 35.0, 90.0)

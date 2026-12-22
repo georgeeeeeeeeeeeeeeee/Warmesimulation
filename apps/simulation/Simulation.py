@@ -141,6 +141,7 @@ class Component:
     def kind(self):
         t=_n(self.typ); i=_n(self.id)
         if t in {"wp","waermepumpe","heatpump"} or i.startswith("wp"):return "WP"
+        if "waermetauscher" in t or "heatexchanger" in t or "tauscher" in t or i.startswith(("tauscher","wt")):return "Waermetauscher"
         if "speicher" in t or "storage" in t or "speicher" in i:return "Speicher"
         if "stromnetz" in t or t == "netz" or i.startswith(("netz", "stromnetz")): return "Netz"
         if "stromverbraucher" in t or "elektrischerverbraucher" in t or i.startswith(("stromverbraucher","elverbraucher")): return "Stromverbraucher"
@@ -445,7 +446,7 @@ class SimulationEngine:
         # Temperaturspalten sind optional und werden bis zum Import mit Standardwerten belegt.
         reachable=self._reachable()
         for c in self.components:
-            if c.aktiv and c.kind in {"WP","Gas","PtH","Verbraucher","Speicher","PV","Batterie","Stromverbraucher","Netz","Pumpe"} and c.id not in reachable:
+            if c.aktiv and c.kind in {"WP","Gas","PtH","Verbraucher","Speicher","Waermetauscher","PV","Batterie","Stromverbraucher","Netz","Pumpe"} and c.id not in reachable:
                 warnings.append(f"Aktive Komponente '{c.id}' ({c.kind}) ist nicht mit einem passenden Netz/Verbraucher verbunden und wird nicht eingesetzt.")
         if not any(c.aktiv and c.kind=="WP" for c in self.components):warnings.append("Keine aktive Wärmepumpe.")
         active_consumers=[c for c in self.components if c.aktiv and c.kind=="Verbraucher"]
@@ -1077,6 +1078,7 @@ class SimulationEngine:
                     el_consumer_kw+=max(0.0,float(value))
                 else:el_consumer_kw+=max(0.0,ec.p_max_out)
             wp=gas=pth=wpel=delivered=storage_out=0.;cops=[];supply_t=[];supply_qt=[]
+            heat_exchanger_detail={}
             wp_cycle_fraction=np.nan
             wp_detail={};gas_detail={};pth_detail={};source_extraction={};source_temps={};storage_discharge={};storage_charge={};storage_loss={};wp_source_map={};wp_pi_values=[];wp_operation={};wp_cycle_details={};wp_cycles=[]
             def source_temperature(source):
@@ -1335,6 +1337,22 @@ class SimulationEngine:
                 )
                 storage_loss[sc.id] = actual_loss
                 st["energy_before_layers"] = st["energy"]
+            # Wärmetauscher trennen Primär- und Sekundärkreise; seine Leistung wird
+            # aus den bereits erzeugten Primärströmen übertragen und sekundär begrenzt.
+            for exchanger in sorted([c for c in equipment if c.kind=="Waermetauscher" and c.id in available_ids],key=lambda c:(c.prio,c.id)):
+                if demand<=0:continue
+                efficiency=max(0.01,min(1.0,exchanger.eta_pump))
+                primary_available=max(0.0,sum(q for q,t in supply_qt)-float(demand))
+                primary_available=min(primary_available,max(0.0,exchanger.p_max_out))
+                transferred=primary_available*efficiency
+                secondary_outlet=min(target,max(0.0,exchanger.t_max_out if exchanger.t_max_out>0 else target))
+                if transferred>0:
+                    heat_exchanger_detail[exchanger.id]=(transferred,secondary_outlet)
+                    demand-=min(demand,transferred)
+                    delivered+=transferred
+                    supply_t.append(secondary_outlet)
+                    supply_qt.append((transferred,secondary_outlet))
+
             # Speicher nach Möglichkeit mit nicht benötigter Erzeugungsleistung laden, sofern Quelle wärmer ist.
             # (Die Erzeuger werden nicht über Bedarf hochgefahren; dies verhindert künstlichen Energieüberschuss.)
             storage_temp=max((v["temp"] for v in stores.values()),default=np.nan)
@@ -1446,6 +1464,8 @@ class SimulationEngine:
                     q,t,cp,src_id,src_temp_detail=wp_detail.get(c.id,(0.,np.nan,np.nan,None,geo_a[i]));qr=q-(q/cp if q>0 and np.isfinite(cp) else 0);tr=src_temp_detail
                 elif c.kind=="Gas":q,t=gas_detail.get(c.id,(0.,c.t_max_out));qr=q;tr=ret
                 elif c.kind=="PtH":q,t=pth_detail.get(c.id,(0.,c.t_max_out));qr=q;tr=ret
+                elif c.kind=="Waermetauscher":
+                    q,t=heat_exchanger_detail.get(c.id,(0.,c.t_max_out));qr=q/max(0.01,max(0.0,min(1.0,c.eta_pump)));tr=c.t_init
                 elif c.kind=="Speicher":q=storage_discharge.get(c.id,0.0)+storage_charge.get(c.id,0.0);t=stores.get(c.id,{}).get("temp",np.nan);qr=q;tr=t
                 elif c.kind=="Verbraucher":q=consumer_delivered.get(c.id,0.0);t=network_temp;qr=q;tr=ret
                 elif c.kind=="Quelle":
@@ -1790,7 +1810,7 @@ class SimulationTab:
     def _build_schema(self):
         side=ttk.Frame(self.schema,padding=5);side.pack(side="left",fill="y")
         ttk.Label(side,text="Komponententyp").pack(anchor="w");self.new_type=tk.StringVar(value="WP")
-        ttk.Combobox(side,textvariable=self.new_type,state="readonly",values=["Quelle Luft","Quelle Geothermie","Quelle Solarthermie","WP","Speicher","Verbraucher","Pumpe","Gas","PtH","PV-Anlage","Batteriespeicher","Stromverbraucher","Netz","Knoten"],width=20).pack(anchor="w",pady=3)
+        ttk.Combobox(side,textvariable=self.new_type,state="readonly",values=["Quelle Luft","Quelle Geothermie","Quelle Solarthermie","WP","Speicher","Wärmetauscher","Verbraucher","Pumpe","Gas","PtH","PV-Anlage","Batteriespeicher","Stromverbraucher","Netz","Knoten"],width=20).pack(anchor="w",pady=3)
         ttk.Button(side,text="Komponente hinzufügen",command=self.add_component).pack(fill="x",pady=3)
         ttk.Button(side,text="Ausgewählte löschen",command=self.delete_component).pack(fill="x",pady=3)
         ttk.Button(side,text="Verbindung einzeln löschen",command=self.delete_connection).pack(fill="x",pady=3)
@@ -2250,6 +2270,15 @@ class SimulationTab:
                 self.cv.create_text(x+50, y-7, text=c.id, anchor="s", font=("Segoe UI", 8, "bold"), fill=ink, tags=tag)
                 self.cv.create_text(x+50, y+48, text="Quelle", anchor="n", font=("Segoe UI", 7), fill="#d7e2ea", tags=tag)
 
+            elif kind == "Waermetauscher":
+                self.cv.create_rectangle(x+18,y+5,x+82,y+41,fill="#263746",outline=outline,width=2,tags=tag)
+                self.cv.create_line(x+5,y+13,x+95,y+13,fill="#ff9a5c",width=3,tags=tag)
+                self.cv.create_line(x+5,y+33,x+95,y+33,fill="#66c7d9",width=3,tags=tag)
+                for xx in (x+28,x+38,x+48,x+58,x+68):
+                    self.cv.create_line(xx,y+13,xx,y+33,fill="#d99a55",width=1,tags=tag)
+                self.cv.create_text(x+50,y-7,text=c.id,anchor="s",font=("Segoe UI",8,"bold"),fill=ink,tags=tag)
+                self.cv.create_text(x+50,y+48,text=f"{c.eta_pump*100:.0f} %",anchor="n",font=("Segoe UI",7),fill="#d7e2ea",tags=tag)
+
             elif kind == "Gas":
                 # Wärmeerzeuger mit Brennerflamme und Abgasstutzen.
                 self.cv.create_rectangle(x+18, y+5, x+82, y+41, fill="#f1f5f9", outline=outline, width=2, tags=tag)
@@ -2447,7 +2476,7 @@ class SimulationTab:
         nums=[int(re.sub(r"\D","",c.id) or 0) for c in self.engine.connections];cid=f"V{max(nums+[0])+1}"
         self.engine.connections.append(Connection(cid,n1,p1,n2,p2,True));self._populate();self.status.configure(text=f"Verbindung {cid} angelegt.")
     def add_component(self):
-        mapping={"Quelle Luft":("Quelle","Quelle_Luft"),"Quelle Geothermie":("Quelle","Quelle_Geothermie"),"Quelle Solarthermie":("Quelle","Quelle_Solarthermie"),"WP":("WP","WP"),"Speicher":("Speicher","Speicher"),"Verbraucher":("Verbraucher","Verbraucher"),"Pumpe":("Pumpe","Pumpe"),"Gas":("Gas","Gas"),"PtH":("PtH","PtH"),"PV-Anlage":("PV","PV"),"Batteriespeicher":("Batterie","Batterie"),"Stromverbraucher":("Stromverbraucher","Stromverbraucher"),"Netz":("Netz","Netz"),"Knoten":("Knoten","Knoten")}
+        mapping={"Quelle Luft":("Quelle","Quelle_Luft"),"Quelle Geothermie":("Quelle","Quelle_Geothermie"),"Quelle Solarthermie":("Quelle","Quelle_Solarthermie"),"WP":("WP","WP"),"Speicher":("Speicher","Speicher"),"Wärmetauscher":("Waermetauscher","WT"),"Verbraucher":("Verbraucher","Verbraucher"),"Pumpe":("Pumpe","Pumpe"),"Gas":("Gas","Gas"),"PtH":("PtH","PtH"),"PV-Anlage":("PV","PV"),"Batteriespeicher":("Batterie","Batterie"),"Stromverbraucher":("Stromverbraucher","Stromverbraucher"),"Netz":("Netz","Netz"),"Knoten":("Knoten","Knoten")}
         typ,prefix=mapping.get(self.new_type.get(),("WP","WP"));default=f"{prefix}{sum(c.id.startswith(prefix) for c in self.engine.components)+1}"
         cid=simpledialog.askstring("Komponente hinzufügen","ID:",initialvalue=default,parent=self.parent)
         if not cid:return
@@ -2492,6 +2521,7 @@ class SimulationTab:
         kind=c.kind
         priority_kinds={"Quelle","WP","Gas","PtH","PV","Solarthermie","Netz","Batterie","Stromverbraucher"}
         fields=[("Typ","typ",c.typ),("Aktiv Ja/Nein","aktiv","Ja" if c.aktiv else "Nein")]
+        if kind=="Waermetauscher":priority_kinds=set(priority_kinds)|{"Waermetauscher"}
         if kind in priority_kinds:
             fields.append(("Einsatzpriorität (1 = höchste)","prio",c.prio))
         if kind in {"Quelle","Verbraucher","WP","Gas","PtH","Solarthermie"}:
@@ -2512,6 +2542,12 @@ class SimulationTab:
                        ("Wärmeverlustkoeffizient [kW/K]","k_loss",c.k_loss),
                        ("Anzahl Temperaturschichten","storage_layers",c.storage_layers),
                        ("Max. Speichertemperatur [°C]","t_max_out",c.t_max_out)]
+        if kind=="Waermetauscher":
+            fields += [("Primär-Maximalleistung [kW]","p_max_out",c.p_max_out),
+                       ("Wärmeübertragungswirkungsgrad [-]","eta_pump",c.eta_pump),
+                       ("Primär-Vorlauftemperatur [°C]","t_init",c.t_init),
+                       ("Sekundär-Vorlauftemperatur [°C]","t_max_out",c.t_max_out),
+                       ("Primär-Massenstrom [kg/s]","m_dot_nom",c.m_dot_nom)]
         if kind=="Pumpe":
             fields += [("Nenn-Massenstrom [kg/s]","m_dot_nom",c.m_dot_nom),
                        ("Nenn-Druckerhöhung [kPa]","dp_nom_kpa",c.dp_nom_kpa),
@@ -2531,7 +2567,7 @@ class SimulationTab:
                        ("Ausrichtung [°] (Süd=180, Ost=90, West=270)","azimuth_deg",c.azimuth_deg)]
         if kind in {"Quelle","Verbraucher","Stromverbraucher","PV"} or (kind=="Quelle" and "solarthermie" in _n(c.id+" "+c.typ)):
             fields += [("Last-/Erzeugungs-CSV-Spalte","lastgang",c.lastgang or "")]
-        if kind in {"Quelle","WP","Gas","PtH","PV","Speicher","Pumpe","Verbraucher"}:
+        if kind in {"Quelle","WP","Gas","PtH","PV","Speicher","Pumpe","Waermetauscher","Verbraucher"}:
             fields += [("Einsatz von (Monat/Tag; leer=immer)","runtime_start",c.runtime_start),
                        ("Einsatz bis (Monat/Tag; leer=unbegrenzt)","runtime_end",c.runtime_end),
                        ("Wartung von (Monat/Tag; leer=keine)","maintenance_start",c.maintenance_start),
@@ -2709,6 +2745,10 @@ class SimulationTab:
                 if kind=="Pumpe":
                     c.dp_nom_kpa=max(0.0,c.dp_nom_kpa)
                     c.eta_pump=max(0.01,min(1.0,c.eta_pump))
+                if kind=="Waermetauscher":
+                    c.eta_pump=max(0.01,min(1.0,c.eta_pump))
+                    c.p_max_out=max(0.0,c.p_max_out)
+                    c.t_max_out=max(0.0,c.t_max_out)
                 if kind=="WP":
                     c.p_min_kw=max(0.0,min(c.p_min_kw,c.p_max_out))
                 if kind=="Quelle" and "geothermie" in _n(c.id+" "+c.typ):
