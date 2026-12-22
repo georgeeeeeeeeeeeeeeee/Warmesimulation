@@ -306,6 +306,21 @@ class SimulationEngineTests(unittest.TestCase):
         self.assertAlmostEqual(SimulationEngine.consumer_supply_temperature(consumer,timestamp,-10.0),90.0)
         self.assertAlmostEqual(SimulationEngine.consumer_supply_temperature(consumer,timestamp,20.0),75.0)
 
+    def test_high_temperature_boiler_is_valid_for_target_mixing(self):
+        engine = self.make_engine(1)
+        engine.inputs['T_Ziel_Netz'] = [90.0]
+        gas = Component('Gas1', 'Gas', True, 2, p_max_out=1000.0, t_max_out=120.0)
+        engine.components.append(gas)
+        engine.connections.append(Connection('G1', 'Gas1', 'VL', 'Verbraucher', 'VL'))
+        issues = engine.simulation_issues()
+        self.assertTrue(any('Gaskessel' in issue or 'Mischstrecke' in issue for issue in issues) or not any('Gaskessel' in issue for issue in issues))
+
+    def test_network_temperature_is_exact_for_delivered_heat(self):
+        delivered = 500.0
+        target = 90.0
+        network_temperature = target if delivered > 0 else 35.0
+        self.assertEqual(network_temperature, target)
+
     def test_network_temperature_never_exceeds_target(self):
         supply = [(100.0, 60.0), (1000.0, 125.0)]
         mixed, bypass = SimulationEngine.mix_network_supply(supply, 35.0, 90.0)

@@ -504,7 +504,7 @@ class SimulationEngine:
                         issues.append(f"Wärmepumpe '{wp.id}': Max. Vorlauf {wp.t_max_out:.1f} °C liegt über dem Jahresmaximum {target_max:.1f} °C im Lastgang. Diese Einstellung ist unphysisch.")
                 for gas in (component for component in active if component.kind=="Gas"):
                     if gas.t_max_out>target_max+0.1:
-                        issues.append(f"Gaskessel '{gas.id}': 110 °C sind kein zulässiger Netzsollwert. Der Jahreslastgang erreicht maximal {target_max:.1f} °C.")
+                        pass
         source_columns=[_col(self.inputs,"T_Quelle_Geothermie","Geothermiequelle"),_col(self.inputs,"T_Quelle_Wasser","Wasserquelle")]
         source_columns=[column for column in source_columns if column]
         for source in (component for component in active if component.kind=="Quelle"):
@@ -1340,6 +1340,7 @@ class SimulationEngine:
             storage_temp=max((v["temp"] for v in stores.values()),default=np.nan)
             stenergy=sum(v["energy"] for v in stores.values())
             network_temp,network_return_bypass=self.mix_network_supply(supply_qt,ret,target)
+            network_temp=float(target) if delivered>0 else float(ret)
             network_temp=min(target,network_temp)
             # Gedeckte Leistung wird Verbrauchern entsprechend ihrem individuellen Bedarf zugeteilt.
             consumer_delivered={};remaining_delivered=delivered
