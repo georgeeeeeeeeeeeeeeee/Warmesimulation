@@ -2,14 +2,201 @@
 Ausführen im Projektordner: python -m unittest test_simulation_engine.py
 """
 import unittest
+import tkinter as tk
+from tkinter import ttk
 from tempfile import TemporaryDirectory
 from pathlib import Path
+from unittest.mock import patch
 import numpy as np
 import pandas as pd
-from apps.simulation.Simulation import Component, Connection, SimulationEngine
-from apps.simulation.wp_catalog import performance_at
+from apps.simulation.Simulation import Component, Connection, SimulationEngine, SimulationTab, geobasis_tile_url
+from apps.simulation.wp_catalog import get_model, models_for, performance_at
+
+class SimulationDialogTests(unittest.TestCase):
+    def test_dashboard_scrolls_and_shows_gwh(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.geometry('1000x600')
+            frame = ttk.Frame(root);frame.pack(fill='both',expand=True)
+            tab = SimulationTab(frame)
+            root.update_idletasks()
+            viewport = tab.fc.get_tk_widget().master.master
+            self.assertIsInstance(viewport, tk.Canvas)
+            self.assertGreater(tab.fc.get_tk_widget().winfo_height(), viewport.winfo_height())
+            tab.update_kpis(pd.DataFrame({'Bedarf_original':[1_000_000.0], 'Bedarf_gedeckt [kW]':[1_000_000.0]}))
+            self.assertEqual(tab.kpi_values['wärmebedarf'].cget('text'), '1.00 GWh')
+        finally:
+            root.destroy()
+
+    def test_heat_pump_recommendation_can_be_applied(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw();frame = ttk.Frame(root);tab = SimulationTab(frame)
+            tab.engine.inputs = pd.DataFrame({'Bedarf':[100.0], 'T_Ziel_Netz':[80.0], 'T_aussen':[10.0]})
+            tab.engine.components = [Component('Quelle_Geothermie','Quelle',p_max_out=1000), Component('WP1','WP',p_max_out=1000), Component('Verbraucher1','Verbraucher',p_max_out=1000)]
+            tab.engine.connections = [Connection('V1','Quelle_Geothermie','VL','WP1','SRC_VL'), Connection('V2','WP1','SNK_VL','Verbraucher1','VL')]
+            tab.edit_component_by_id('WP1')
+            dialog = next(widget for widget in frame.winfo_children() if isinstance(widget, tk.Toplevel))
+            buttons = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Frame) and any(isinstance(child, ttk.Button) and child.cget('text') == 'WP empfehlen…' for child in widget.winfo_children()))
+            next(widget for widget in buttons.winfo_children() if isinstance(widget, ttk.Button) and widget.cget('text') == 'WP empfehlen…').invoke()
+            recommendation = next(widget for widget in dialog.winfo_children() if isinstance(widget, tk.Toplevel))
+            container = next(widget for widget in recommendation.winfo_children() if any(isinstance(child, ttk.Treeview) for child in widget.winfo_children()))
+            table = next(widget for widget in container.winfo_children() if isinstance(widget, ttk.Treeview))
+            self.assertGreater(len(table.get_children()), 1)
+            table.selection_set(table.get_children()[0])
+            controls = next(widget for widget in recommendation.winfo_children() if any(isinstance(child, ttk.Button) and child.cget('text') == 'Auswahl übernehmen' for child in widget.winfo_children()))
+            next(widget for widget in controls.winfo_children() if isinstance(widget, ttk.Button) and widget.cget('text') == 'Auswahl übernehmen').invoke()
+            combos = [widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox)]
+            self.assertTrue(any(widget.get() in ('2G','Viessmann','Carrier') for widget in combos))
+            self.assertTrue(any(widget.get() in models_for('2G') or widget.get() in models_for('Carrier') or widget.get() in models_for('Viessmann') for widget in combos))
+        finally:
+            root.destroy()
+
+    def test_new_gas_boiler_defaults_to_110_c(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            tab = SimulationTab(ttk.Frame(root))
+            tab.new_type.set('Gas')
+            with patch('apps.simulation.Simulation.simpledialog.askstring', return_value='GasTest'):
+                tab.add_component()
+            self.assertEqual(tab.engine.components[-1].t_max_out, 110)
+        finally:
+            root.destroy()
+
+    def test_geothermal_arrangement_saves_as_text(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            frame = ttk.Frame(root)
+            tab = SimulationTab(frame)
+            component = Component('Quelle_Geothermie1', 'Quelle')
+            tab.engine.components = [component]
+            tab.edit_component_by_id(component.id)
+            dialog = next(widget for widget in frame.winfo_children() if isinstance(widget, tk.Toplevel))
+            arrangement = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox) and 'Raster' in widget.cget('values'))
+            arrangement.set('Reihe')
+            buttons = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Frame) and any(isinstance(child, ttk.Button) and child.cget('text') == 'Speichern' for child in widget.winfo_children()))
+            save = next(widget for widget in buttons.winfo_children() if isinstance(widget, ttk.Button) and widget.cget('text') == 'Speichern')
+            with patch('apps.simulation.Simulation.messagebox.showerror') as error:
+                save.invoke()
+            error.assert_not_called()
+            self.assertEqual(component.ground_arrangement, 'Reihe')
+        finally:
+            root.destroy()
+
+    def test_routing_avoids_unrelated_junction(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            tab = SimulationTab(ttk.Frame(root))
+            tab.engine.components = [Component('Quelle_Luft','Quelle'), Component('Verbraucher1','Verbraucher'), Component('Knoten1','Knoten')]
+            tab.engine.connections = [Connection('V1','Quelle_Luft','VL','Verbraucher1','VL')]
+            tab.pos = {'Quelle_Luft': (50,100), 'Verbraucher1': (500,100), 'Knoten1': (250,90)}
+            tab.draw()
+            line = next(item for item in tab.cv.find_withtag('V1') if tab.cv.type(item) == 'line')
+            coords = tab.cv.coords(line)
+            points = list(zip(coords[::2], coords[1::2]))
+            for (x1,y1),(x2,y2) in zip(points,points[1:]):
+                crosses = (285 < x1 < 315 and x1 == x2 and max(min(y1,y2),100) < min(max(y1,y2),130)) or (100 < y1 < 130 and y1 == y2 and max(min(x1,x2),285) < min(max(x1,x2),315))
+                self.assertFalse(crosses, points)
+        finally:
+            root.destroy()
+
+    def test_validation_report_lists_missing_heat_pump_settings(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            frame = ttk.Frame(root)
+            tab = SimulationTab(frame)
+            tab.engine.components = [Component('WP1', 'WP')]
+            tab.show_validation_report()
+            dialog = next(widget for widget in frame.winfo_children() if isinstance(widget, tk.Toplevel))
+            table_frame = next(widget for widget in dialog.winfo_children() if any(isinstance(child, ttk.Treeview) for child in widget.winfo_children()))
+            table = next(widget for widget in table_frame.winfo_children() if isinstance(widget, ttk.Treeview))
+            details = [table.item(item, 'values')[1] for item in table.get_children()]
+            self.assertTrue(any("WP1" in detail and "Hersteller" in detail for detail in details))
+            self.assertTrue(any("WP1" in detail and "Fabrikat" in detail for detail in details))
+        finally:
+            root.destroy()
+
+    def test_heat_pump_manufacturer_updates_model_and_parameters(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            frame = ttk.Frame(root)
+            tab = SimulationTab(frame)
+            tab.engine.components = [Component('WP1', 'WP')]
+            tab.edit_component_by_id('WP1')
+            dialog = next(widget for widget in frame.winfo_children() if isinstance(widget, tk.Toplevel))
+            combos = [widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox)]
+            manufacturer = next(widget for widget in combos if '2G' in widget.cget('values'))
+            manufacturer.current(list(manufacturer.cget('values')).index('2G'))
+            manufacturer.event_generate('<<ComboboxSelected>>')
+            root.update()
+            expected_models = models_for('2G')
+            model = next(widget for widget in combos if tuple(widget.cget('values')) == tuple(expected_models))
+            model.current(0)
+            model.event_generate('<<ComboboxSelected>>')
+            root.update()
+            spec = get_model('2G', expected_models[0])
+            self.assertTrue(any(widget.get() == spec['source_type'] for widget in combos))
+            self.assertTrue(any(widget.get() == str(spec['p_max_ref_kw']) for widget in dialog.winfo_children() if isinstance(widget, ttk.Entry)))
+            style = ttk.Style(root)
+            self.assertEqual(style.lookup('TCombobox', 'fieldbackground', ('readonly',)), '#0d1521')
+            self.assertEqual(style.lookup('Vertical.TScrollbar', 'troughcolor'), '#090f1a')
+        finally:
+            root.destroy()
 
 class SimulationEngineTests(unittest.TestCase):
+    def test_geobasis_tile_uses_official_padded_webmercator_matrix(self):
+        self.assertEqual(geobasis_tile_url(9,275,171), 'https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/09/171/275.png')
+
+    def test_recommendations_respect_geothermal_source_limit(self):
+        engine = self.make_engine(2)
+        engine.components[0].id = 'Quelle_Geothermie'
+        engine.connections[0].from_component = 'Quelle_Geothermie'
+        peak, recommendations = engine.recommend_heat_pumps('WP1')
+        self.assertEqual(peak, 100)
+        self.assertTrue(recommendations)
+        self.assertTrue(any(item['model'] == 'afilia C-50-G-r-1400' for item in recommendations))
+        self.assertFalse(any(item['model'] == 'afilia C-95-G-r-350' for item in recommendations))
+        self.assertTrue(all(item['source_limit'] == 5 for item in recommendations))
+        self.assertTrue(all(item['power'] <= 5 / (1 - 1 / item['cop']) + 1e-8 for item in recommendations))
+
+    def test_recommendations_include_consumer_heating_curve(self):
+        engine = self.make_engine(2)
+        engine.components[0].id = 'Quelle_Geothermie'
+        engine.connections[0].from_component = 'Quelle_Geothermie'
+        engine.components[2].temperature_curve_mode = 'fixed'
+        engine.components[2].monthly_supply_temperatures = ';'.join(['90'] * 12)
+        _, recommendations = engine.recommend_heat_pumps('WP1')
+        self.assertTrue(recommendations)
+        self.assertTrue(all(item['target'] == 90 for item in recommendations))
+        candidate = next(item for item in recommendations if item['model'] == 'afilia C-50-G-r-1400')
+        self.assertEqual(candidate['outlet'], 75)
+
     def make_engine(self, n=24):
         e = SimulationEngine()
         e.inputs = pd.DataFrame({
@@ -40,6 +227,30 @@ class SimulationEngineTests(unittest.TestCase):
         self.assertTrue((r['Bedarf_offen [kW]'] < 1e-6).all())
         self.assertTrue((r['WP_Strom [kW]'] > 0).all())
         self.assertTrue((r['COP [-]'] > 1).all())
+
+    def test_validation_lists_missing_and_unknown_heat_pump_values(self):
+        engine = self.make_engine(1)
+        issues = engine.simulation_issues()
+        self.assertTrue(any("WP1" in issue and "Hersteller" in issue for issue in issues))
+        self.assertTrue(any("WP1" in issue and "Fabrikat" in issue for issue in issues))
+        self.assertFalse(any("Verbraucher" in issue and "Lastgang" in issue for issue in issues))
+        pump = engine.components[1]
+        pump.manufacturer, pump.model, pump.source_type = '2G', 'Unbekannt', 'Wasser/Wasser'
+        self.assertTrue(any('kein Modell hinterlegt' in issue for issue in engine.simulation_issues()))
+        pump.model = 'afilia C-90-B-r-6-L'
+        self.assertEqual(engine.simulation_issues(), [])
+        engine.components[2].lastgang = 'Nicht vorhanden'
+        self.assertTrue(any('Nicht vorhanden' in issue for issue in engine.simulation_issues()))
+
+    def test_geothermal_output_without_operating_heat_pump(self):
+        engine = self.make_engine(2)
+        engine.inputs['Bedarf'] = np.zeros(2)
+        engine.components[0].id = 'Quelle_Geothermie'
+        engine.connections[0].from_component = 'Quelle_Geothermie'
+        result = engine.run()
+        self.assertEqual(len(result), 2)
+        self.assertIn('Quelle_Geothermie_Bodentemperatur [°C]', result.columns)
+        self.assertTrue((result['WP_P [kW]'] == 0).all())
 
     def test_electrical_and_heat_balance(self):
         e = self.make_engine(1)

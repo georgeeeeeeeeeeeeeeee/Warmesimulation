@@ -15,6 +15,12 @@ python apps/simulation/Simulation.py
 python -m unittest test_simulation_engine.py
 ```
 
+## Hinweise
+
+- Ein neu angelegter Gaskessel erhält 110 °C als voreingestellte maximale Vorlauftemperatur; vorhandene Projekte bleiben unverändert. Die reale Anlage muss dafür geeignet sein.
+- Im Wärmepumpen-Dialog zeigt `WP empfehlen…` eine überschlägige Vorauswahl anhand des Lastgangs und angeschlossener Quellen. Herstellerdaten, Quellleistung und notwendige Nachheizung müssen für die Auslegung gesondert geprüft werden.
+- Die Standortkarte verwendet die GeoBasiskarte des BKG und benötigt Netzwerkzugriff. Wenn die Karte nicht erreichbar ist, können Breiten- und Längengrad manuell eingegeben werden.
+
 ## Projektstruktur
 
 - `apps/simulation/Simulation.py` - Simulation, UI und Jahresauswertung

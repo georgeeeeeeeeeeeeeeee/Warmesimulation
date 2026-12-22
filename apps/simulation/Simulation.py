@@ -10,7 +10,7 @@ Integration:
 Abhängigkeiten: pandas, numpy, matplotlib, openpyxl
 """
 from __future__ import annotations
-import math, re, os, sys, json, zipfile, xml.etree.ElementTree as ET, threading, traceback
+import io, math, re, os, sys, json, zipfile, xml.etree.ElementTree as ET, threading, traceback
 from pathlib import Path
 from dataclasses import dataclass
 import tkinter as tk
@@ -18,6 +18,7 @@ from tkinter import ttk, filedialog, messagebox, simpledialog
 from tkintermapview import TkinterMapView
 import numpy as np
 import pandas as pd
+import requests
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg, NavigationToolbar2Tk
 from apps.simulation.wp_catalog import get_model, manufacturers, models_for, performance_at, performance_surface
@@ -43,6 +44,11 @@ mpl.rcParams.update({
 APP_DIR = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 INPUT_DIR = APP_DIR / "input"
 OUTPUT_DIR = APP_DIR / "output"
+
+def geobasis_tile_url(zoom, x, y):
+    return ("https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/"
+            "de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/"
+            f"{int(zoom):02d}/{int(y)}/{int(x)}.png")
 
 
 def _s(v):
@@ -442,9 +448,134 @@ class SimulationEngine:
             if c.lastgang and c.lastgang not in self.inputs.columns:
                 warnings.append(f"Lastgang '{c.lastgang}' von {c.id} ist nicht in den importierten Zeitreihen vorhanden.")
         return warnings
+
+    def simulation_issues(self):
+        issues=[]
+        if self.inputs.empty:
+            issues.append("Zeitreihen fehlen: Über das Logo-Menü einen Lastgang importieren.")
+        active=[component for component in self.components if component.aktiv]
+        if not active:
+            issues.append("Es sind keine aktiven Komponenten vorhanden.")
+        consumers=[component for component in active if component.kind=="Verbraucher"]
+        if not consumers:
+            issues.append("Verbraucher fehlt: Im Modell einen aktiven Verbraucher hinzufügen.")
+        if not any(component.kind=="Quelle" for component in active):
+            issues.append("Wärmequelle fehlt: Im Modell eine aktive Quelle hinzufügen.")
+        if not any(connection.active for connection in self.connections):
+            issues.append("Verbindungen fehlen: Aktive Komponenten im Modell verbinden.")
+        general_demand=_col(self.inputs,"Bedarf","Wärmebedarf","Lastgang") if not self.inputs.empty else None
+        assigned=any(component.lastgang and component.lastgang in self.inputs.columns for component in consumers)
+        for consumer in consumers:
+            if consumer.p_max_out<=0:
+                issues.append(f"Verbraucher '{consumer.id}': Max. Wärmeleistung muss größer als 0 kW sein.")
+            if consumer.lastgang and consumer.lastgang not in self.inputs.columns:
+                issues.append(f"Verbraucher '{consumer.id}': Die Lastgang-Spalte '{consumer.lastgang}' fehlt in den Zeitreihen.")
+            elif not consumer.lastgang and (assigned or len(consumers)>1 or general_demand is None):
+                issues.append(f"Verbraucher '{consumer.id}': Im Komponentendialog eine vorhandene Lastgang-Spalte auswählen.")
+        for wp in (component for component in active if component.kind=="WP"):
+            if not wp.manufacturer:
+                issues.append(f"Wärmepumpe '{wp.id}': Hersteller im Komponentendialog auswählen.")
+            if not wp.model:
+                issues.append(f"Wärmepumpe '{wp.id}': Fabrikat/Modell im Komponentendialog auswählen.")
+            if wp.manufacturer and wp.model and not get_model(wp.manufacturer,wp.model):
+                issues.append(f"Wärmepumpe '{wp.id}': Für '{wp.manufacturer} / {wp.model}' ist kein Modell hinterlegt; bitte neu auswählen.")
+            if not wp.source_type:
+                issues.append(f"Wärmepumpe '{wp.id}': Quellkreis auswählen.")
+            if wp.p_max_out<=0:
+                issues.append(f"Wärmepumpe '{wp.id}': Max. Wärmeleistung muss größer als 0 kW sein.")
+            if wp.t_max_out<=0:
+                issues.append(f"Wärmepumpe '{wp.id}': Max. Vorlauftemperatur muss größer als 0 °C sein.")
+            if wp.p_min_kw<0 or (wp.p_max_out>0 and wp.p_min_kw>wp.p_max_out):
+                issues.append(f"Wärmepumpe '{wp.id}': Min. Heizleistung muss zwischen 0 und der maximalen Wärmeleistung liegen.")
+        return list(dict.fromkeys(issues))
+
     def _arr(self,*names,default=0.):
         c=_col(self.inputs,*names)
         return pd.to_numeric(self.inputs[c],errors="coerce").fillna(default).to_numpy(float) if c else np.full(len(self.inputs),default)
+
+    def recommend_heat_pumps(self, wp_id):
+        if self.inputs.empty:
+            raise ValueError("Für Empfehlungen zuerst einen Wärmebedarf-Zeitverlauf importieren.")
+        consumers=[component for component in self.components if component.aktiv and component.kind=="Verbraucher"]
+        assigned=[component.lastgang for component in consumers if component.lastgang in self.inputs.columns]
+        if assigned:
+            if len(assigned)!=len(consumers):
+                raise ValueError("Bitte jedem aktiven Verbraucher einen vorhandenen Lastgang zuweisen.")
+            demand=sum((pd.to_numeric(self.inputs[column],errors="coerce").fillna(0).clip(lower=0).to_numpy() for column in assigned),np.zeros(len(self.inputs)))
+        elif len(consumers)==1 and _col(self.inputs,"Bedarf","Wärmebedarf"):
+            demand=self._arr("Bedarf","Wärmebedarf")
+        else:
+            raise ValueError("Bitte einem Verbraucher einen Wärmebedarf-Lastgang zuweisen.")
+        peak=max(0.0,float(np.max(demand)))
+        if peak<=0:
+            raise ValueError("Der Wärmebedarf-Lastgang enthält keine positive Leistung.")
+        target=float(np.max(self._arr("T_Ziel_Netz",default=55)))
+        timestamp_column=_col(self.inputs,"Datum","Zeit","Timestamp","DateTime")
+        start=_parse_datetime(self.inputs.iloc[0].get(timestamp_column,"")) if timestamp_column else None
+        start=start or pd.Timestamp("2025-01-01 00:00")
+        outdoor=self._arr("T_aussen","Außentemperatur",default=10)
+        for index in np.flatnonzero(demand>0):
+            timestamp=_parse_datetime(self.inputs.iloc[index].get(timestamp_column,"")) if timestamp_column else None
+            timestamp=timestamp or start+pd.Timedelta(hours=int(index))
+            for consumer in consumers:
+                if _in_component_window(timestamp,consumer):
+                    target=max(target,self.consumer_supply_temperature(consumer,timestamp,float(outdoor[index])))
+        ids=[component.id for component in self.components]
+        byid={component.id:component for component in self.components}
+        graph={component.id:set() for component in self.components}
+        starts=[]
+        for connection in self.connections:
+            if not connection.active:continue
+            left=_base(connection.from_component,ids);right=_base(connection.to_component,ids)
+            if "SRC" in connection.from_port.upper() and left==wp_id:starts.append(right)
+            if "SRC" in connection.to_port.upper() and right==wp_id:starts.append(left)
+            if _medium(connection.from_port)=="EL" or _medium(connection.to_port)=="EL":continue
+            if left in graph and right in graph:
+                graph[left].add(right);graph[right].add(left)
+        seen=set();stack=starts;source_components=[]
+        while stack:
+            node=stack.pop()
+            if node in seen or node not in byid:continue
+            seen.add(node);component=byid[node]
+            if component.kind=="Quelle":
+                if component.aktiv:source_components.append(component)
+            elif component.kind in {"Knoten","Speicher","Pumpe"}:
+                stack.extend(graph[node]-seen)
+        if not source_components:
+            raise ValueError("Keine aktive Quelle am Quellkreis der Wärmepumpe angeschlossen.")
+        recommendations=[]
+        for source in source_components:
+            name=_n(source.id+" "+source.typ)
+            if "solar" in name:continue
+            if "luft" in name:
+                source_kind="luft";source_temp=float(np.median(self._arr("T_aussen","Außentemperatur",default=10)))
+            elif "geothermie" in name or "sole" in name:
+                source_kind="ground";source_temp=float(source.ground_initial_temp_c)
+            elif "wasser" in name:
+                source_kind="ground";source_temp=float(np.median(self._arr("T_Quelle_Wasser",default=10)))
+            else:continue
+            source_limit=source.p_max_out if source.p_max_out>0 else math.inf
+            if "geothermie" in name or "sole" in name:
+                source_limit=min(source_limit,self.geothermal_storage_parameters(source)["max_extraction_kw"])
+            for manufacturer in manufacturers():
+                for model in models_for(manufacturer):
+                    spec=get_model(manufacturer,model);model_kind=_n(spec["source_type"])
+                    if (source_kind=="luft") != ("luft" in model_kind):continue
+                    source_min,source_max=spec["source_bounds_c"]
+                    sink_min,sink_max=spec["sink_bounds_c"]
+                    if not source_min<=source_temp<=source_max:continue
+                    outlet=max(sink_min,min(target,sink_max))
+                    performance=performance_at(manufacturer,model,source_temp,outlet)
+                    if not performance:continue
+                    source_limited=source_limit/(1-1/performance["cop"])
+                    available=min(performance["p_max_kw"],source_limited)
+                    coverage=min(1.0,available/peak)
+                    recommendations.append({"manufacturer":manufacturer,"model":model,"source":source.id,
+                        "source_temp":source_temp,"source_limit":source_limit,"outlet":outlet,"target":target,
+                        "power":available,"coverage":coverage,"cop":performance["cop"],"spec":spec})
+        recommendations.sort(key=lambda item:(-item["coverage"],max(0.0,target-item["outlet"]),abs(item["spec"]["p_max_ref_kw"]-peak)))
+        return peak,recommendations
+
     def demand_columns(self):
         """Kandidaten für Verbraucher-Lastgänge, keine Umwelt-/Temperaturspalten."""
         out=[]
@@ -1223,7 +1354,6 @@ class SimulationEngine:
                 row[f"{ground_id}_Bodennachfluss [kW]"]=state["soil_recharge_kw"]
                 row[f"{ground_id}_Luftregeneration [kW]"]=state["regen_kw"]
                 row[f"{ground_id}_Wärmeentzug [kW]"]=state["extraction_kw"]
-                row[f"{wp_id}_Taktanteil [%]"]=cycle_fraction*100.0
             for _sid, _st in stores.items():
                 for _layer_idx, _layer_temp in enumerate(_st["layers"], start=1):
                     row[f"{_sid}_T_Schicht_{_layer_idx:02d} [°C]"] = float(_layer_temp)
@@ -1413,6 +1543,7 @@ class SimulationTab:
         bar=ttk.Frame(main,padding=(10,6));bar.grid(row=1,column=0,sticky="new")
         bar.configure(style="Header.TFrame")
         ttk.Button(bar,text="Simulation starten",style="Accent.TButton",command=self.run).pack(side="left",padx=(4,8))
+        ttk.Button(bar,text="Modell prüfen",command=self.show_validation_report).pack(side="left",padx=2)
         ttk.Button(bar,text="Abbrechen",command=lambda:self.cancel.set()).pack(side="left",padx=2)
         self.file_label=ttk.Label(bar,text="Neues Python-Projekt");self.file_label.pack(side="left",padx=8)
         self.progress=ttk.Progressbar(bar,length=150,maximum=100);self.progress.pack(side="right",padx=4)
@@ -1483,7 +1614,16 @@ class SimulationTab:
         style.configure("Treeview.Heading", background=c["panel_alt"], foreground=c["amber"], bordercolor=c["line"], relief="flat", padding=(6,4))
         style.map("Treeview", background=[("selected",c["copper"])], foreground=[("selected","#ffffff")])
         style.configure("TEntry", fieldbackground=c["field"], foreground=c["text"], insertcolor=c["text"], bordercolor=c["line"])
-        style.configure("TCombobox", fieldbackground=c["field"], foreground=c["text"], bordercolor=c["line"])
+        style.configure("TCombobox", fieldbackground=c["field"], foreground=c["text"], background=c["panel_alt"], arrowcolor=c["text"], bordercolor=c["line"])
+        style.map("TCombobox", fieldbackground=[("readonly",c["field"])], foreground=[("readonly",c["text"])], selectbackground=[("readonly",c["field"])], selectforeground=[("readonly",c["text"])])
+        parent.option_add("*TCombobox*Listbox.background", c["field"])
+        parent.option_add("*TCombobox*Listbox.foreground", c["text"])
+        parent.option_add("*TCombobox*Listbox.selectBackground", c["copper"])
+        parent.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
+        style.configure("Horizontal.TScrollbar", background=c["panel_alt"], troughcolor=c["bg"], arrowcolor=c["muted"], bordercolor=c["line"])
+        style.configure("Vertical.TScrollbar", background=c["panel_alt"], troughcolor=c["bg"], arrowcolor=c["muted"], bordercolor=c["line"])
+        style.map("Horizontal.TScrollbar", background=[("active",c["line"])])
+        style.map("Vertical.TScrollbar", background=[("active",c["line"])])
         style.configure("TProgressbar", background=c["amber"], troughcolor=c["panel"], bordercolor=c["line"])
 
     def _build_dashboard(self):
@@ -1507,35 +1647,69 @@ class SimulationTab:
             tk.Label(content,text=title,bg=COPERNIKUS_COLORS["panel"],fg=COPERNIKUS_COLORS["muted"],font=("Segoe UI",8,"bold")).pack(anchor="w")
             value_label=tk.Label(content,text=value,bg=COPERNIKUS_COLORS["panel"],fg=COPERNIKUS_COLORS["text"],font=("Segoe UI",14,"bold"));value_label.pack(anchor="w",pady=(2,0))
             self.kpi_values[key]=value_label
-        self.fig=Figure(figsize=(13,10),dpi=90,constrained_layout=True);self.axes=self.fig.subplots(5,2)
-        self.fc=FigureCanvasTkAgg(self.fig,master=self.dash);self.fc.get_tk_widget().pack(fill="both",expand=True)
+        chart_area=ttk.Frame(self.dash);chart_area.pack(fill="both",expand=True,padx=8)
+        viewport=tk.Canvas(chart_area,bg=COPERNIKUS_COLORS["bg"],highlightthickness=0)
+        scrollbar=ttk.Scrollbar(chart_area,orient="vertical",command=viewport.yview)
+        viewport.configure(yscrollcommand=scrollbar.set)
+        viewport.pack(side="left",fill="both",expand=True);scrollbar.pack(side="right",fill="y")
+        chart_frame=ttk.Frame(viewport);chart_window=viewport.create_window((0,0),window=chart_frame,anchor="nw")
+        self.fig=Figure(figsize=(13,18),dpi=90,constrained_layout=True);self.axes=self.fig.subplots(5,2)
+        self.fc=FigureCanvasTkAgg(self.fig,master=chart_frame);self.fc.get_tk_widget().pack(fill="both",expand=True)
+        chart_frame.bind("<Configure>",lambda event:viewport.configure(scrollregion=viewport.bbox("all")))
+        viewport.bind("<Configure>",lambda event:viewport.itemconfigure(chart_window,width=event.width))
+        def scroll_charts(event):
+            viewport.yview_scroll(-max(1,abs(event.delta)//120) if event.delta>0 else max(1,abs(event.delta)//120),"units")
+            return "break"
+        self.fc.get_tk_widget().bind("<MouseWheel>",scroll_charts,add="+")
         tb=NavigationToolbar2Tk(self.fc,self.dash,pack_toolbar=False);tb.update();tb.pack(side="bottom",fill="x")
     def choose_pv_site(self):
         win=tk.Toplevel(self.parent);win.title("PV-Standort auswählen");self.configure_toplevel(win)
         win.geometry("900x640");win.transient(self.parent)
-        coords=tk.StringVar(value=f"{self.engine.site_latitude:.5f}, {self.engine.site_longitude:.5f}")
-        ttk.Label(win,text="Geo-Basiskarte anklicken, um den Standort der PV-Anlage zu setzen.").pack(anchor="w",padx=10,pady=6)
+        latitude_var=tk.StringVar(value=f"{self.engine.site_latitude:.5f}")
+        longitude_var=tk.StringVar(value=f"{self.engine.site_longitude:.5f}")
+        status=tk.StringVar(value="GeoBasiskarte wird geladen …")
+        ttk.Label(win,textvariable=status).pack(anchor="w",padx=10,pady=6)
         map_widget=TkinterMapView(win,width=880,height=530,corner_radius=0)
         map_widget.pack(fill="both",expand=True,padx=10)
-        geobasis_tiles="https://sgx.geodatenzentrum.de/wmts_basemapde/1.0.0/de_basemapde_web_raster_farbe/default/epsg3857/{z}/{y}/{x}.png"
+        def request_tile(_server,zoom,x,y):
+            response=requests.get(geobasis_tile_url(zoom,x,y),headers={"User-Agent":map_widget.user_agent},timeout=8)
+            response.raise_for_status()
+            return io.BytesIO(response.content)
+        map_widget.request_image_from_server=request_tile
+        geobasis_tiles="https://sgx.geodatenzentrum.de/wmts_basemapde/tile/1.0.0/de_basemapde_web_raster_farbe/default/GLOBAL_WEBMERCATOR/{z}/{y}/{x}.png"
         map_widget.set_tile_server(geobasis_tiles,max_zoom=18)
         map_widget.set_position(self.engine.site_latitude,self.engine.site_longitude)
         map_widget.set_zoom(9)
-        marker=map_widget.set_marker(self.engine.site_latitude,self.engine.site_longitude,text="PV-Standort")
+        map_widget.set_marker(self.engine.site_latitude,self.engine.site_longitude,text="PV-Standort")
         def select_location(position):
             latitude,longitude=position
-            coords.set(f"{latitude:.5f}, {longitude:.5f}")
+            latitude_var.set(f"{latitude:.5f}");longitude_var.set(f"{longitude:.5f}")
             map_widget.delete_all_marker()
             map_widget.set_marker(latitude,longitude,text="PV-Standort")
         map_widget.add_left_click_map_command(select_location)
+        def check_connection():
+            try:
+                response=requests.get(geobasis_tile_url(9,275,171),timeout=8)
+                response.raise_for_status()
+                message="© GeoBasis-DE / BKG · CC BY 4.0"
+            except requests.RequestException:
+                message="GeoBasiskarte nicht erreichbar. Koordinaten können unten manuell eingegeben werden."
+            try:win.after(0,lambda:status.set(message))
+            except (RuntimeError,tk.TclError):pass
+        threading.Thread(target=check_connection,daemon=True).start()
         footer=ttk.Frame(win,padding=8);footer.pack(fill="x")
-        ttk.Label(footer,textvariable=coords).pack(side="left")
+        ttk.Label(footer,text="Breite °").pack(side="left")
+        ttk.Entry(footer,textvariable=latitude_var,width=11).pack(side="left",padx=4)
+        ttk.Label(footer,text="Länge °").pack(side="left")
+        ttk.Entry(footer,textvariable=longitude_var,width=11).pack(side="left",padx=4)
         def save_location():
-            try:latitude,longitude=(float(value.strip()) for value in coords.get().split(",",1))
+            try:
+                latitude=float(latitude_var.get().strip().replace(",","."));longitude=float(longitude_var.get().strip().replace(",","."))
+                if not math.isfinite(latitude) or not math.isfinite(longitude) or not -90<=latitude<=90 or not -180<=longitude<=180:raise ValueError
             except (TypeError,ValueError):
-                messagebox.showerror("PV-Standort","Bitte einen gültigen Kartenpunkt auswählen.",parent=win);return
-            self.engine.site_latitude=max(-90.0,min(90.0,latitude))
-            self.engine.site_longitude=max(-180.0,min(180.0,longitude))
+                messagebox.showerror("PV-Standort","Breite muss zwischen -90 und 90°, Länge zwischen -180 und 180° liegen.",parent=win);return
+            self.engine.site_latitude=latitude
+            self.engine.site_longitude=longitude
             self.engine.results=pd.DataFrame();self.engine.port_results=pd.DataFrame();self.engine.connection_results=pd.DataFrame()
             self.site_text.set(f"PV-Standort: {self.engine.site_latitude:.3f}° N, {self.engine.site_longitude:.3f}° E")
             win.destroy()
@@ -1770,17 +1944,27 @@ class SimulationTab:
             side2 = side_for(conn.to_port, "L")
             source_id = _base(conn.from_component, ids)
             target_id = _base(conn.to_component, ids)
+            port_start=(x1,y1);port_end=(x2,y2)
+            def outside_port(point,component,port,role):
+                if component and component.kind=="Knoten":return point
+                side=side_for(port,"R" if role=="from" else "L")
+                if component and component.kind in {"Quelle","Gas","PtH"}:side="R"
+                elif component and component.kind=="Verbraucher":side="L"
+                dx,dy={"L":(-18,0),"R":(18,0),"B":(0,18),"C":(0,-18)}.get(side,(0,0))
+                return point[0]+dx,point[1]+dy
+            x1,y1=outside_port(port_start,ca,conn.from_port,"from")
+            x2,y2=outside_port(port_end,cb,conn.to_port,"to")
             pad = 10
             obstacles = []
             for comp_id, (ox, oy) in self.pos.items():
                 base_id = _base(comp_id, ids)
-                if base_id in {source_id, target_id}:
-                    continue
                 comp = next((cc for cc in self.engine.components if cc.id == base_id), None)
                 if comp is None:
                     continue
-                # Symbolabmessungen, mit kleinem Sicherheitsabstand.
-                obstacles.append((ox-pad, ox+100+pad, oy-pad, oy+55+pad))
+                if comp.kind=="Knoten":
+                    if base_id not in {source_id,target_id}:obstacles.append((ox+35,ox+65,oy+10,oy+40))
+                else:
+                    obstacles.append((ox-pad, ox+100+pad, oy-pad, oy+55+pad))
 
             def clean_points(raw):
                 pts=[]
@@ -1814,7 +1998,7 @@ class SimulationTab:
                 bends=max(0,len(pts)-2); score=length + bends*34
                 for seg in segs:
                     for rect in obstacles:
-                        if blocked(seg,rect): score += 1800
+                        if blocked(seg,rect): score += 100000
                     (ax,ay),(bx,by)=seg
                     for old in routed_segments:
                         (cx,cy),(dx,dy),old_medium=old
@@ -1847,8 +2031,13 @@ class SimulationTab:
                     candidates.append([(x1,y1),(x1,yy),(x2,yy),(x2,y2)])
                 for xx in (min(x1,x2)-delta, max(x1,x2)+delta):
                     candidates.append([(x1,y1),(xx,y1),(xx,y2),(x2,y2)])
+            if obstacles:
+                for yy in (min(rect[2] for rect in obstacles)-18,max(rect[3] for rect in obstacles)+18):
+                    candidates.append([(x1,y1),(x1,yy),(x2,yy),(x2,y2)])
+                for xx in (min(rect[0] for rect in obstacles)-18,max(rect[1] for rect in obstacles)+18):
+                    candidates.append([(x1,y1),(xx,y1),(xx,y2),(x2,y2)])
             candidates=[clean_points(c) for c in candidates]
-            points=min(candidates,key=route_score)
+            points=clean_points([port_start]+min(candidates,key=route_score)+[port_end])
             for seg in segments(points):
                 routed_segments.append((seg[0],seg[1],medium))
             self._routed_segments = routed_segments
@@ -2194,7 +2383,7 @@ class SimulationTab:
         default_power = 10.0 if typ == "PV" else 1.0 if typ == "Stromverbraucher" else 1000.0
         default_flow = 1.0 if typ == "Pumpe" else 10.0
         default_priority={"PV":1,"Netz":2}.get(typ,3)
-        self.engine.components.append(Component(cid,typ,True,default_priority,p_max_out=default_power,m_dot_nom=default_flow,t_max_out=60,volume=5 if typ=="Speicher" else 0,t_init=45,k_loss=.05 if typ=="Speicher" else 0,dp_nom_kpa=50,eta_pump=.50,capacity_kwh=20.0,soc_init_pct=50.0,eta_charge=.95,eta_discharge=.95))
+        self.engine.components.append(Component(cid,typ,True,default_priority,p_max_out=default_power,m_dot_nom=default_flow,t_max_out=110 if typ=="Gas" else 60,volume=5 if typ=="Speicher" else 0,t_init=45,k_loss=.05 if typ=="Speicher" else 0,dp_nom_kpa=50,eta_pump=.50,capacity_kwh=20.0,soc_init_pct=50.0,eta_charge=.95,eta_discharge=.95))
         self.pos[cid]=(70+(len(self.engine.components)%5)*180,70+(len(self.engine.components)//5)*125);self._populate();self.draw()
     def delete_component(self):
         if not self.selected:return
@@ -2373,7 +2562,7 @@ class SimulationTab:
             extra_rows=2
             for key in ("manufacturer","model","source_type","p_max_out"):
                 if key in widgets:
-                    widgets[key].bind("<<ComboboxSelected>>",refresh_wp_completeness)
+                    widgets[key].bind("<<ComboboxSelected>>",refresh_wp_completeness,add="+")
                     if isinstance(widgets[key],ttk.Entry):widgets[key].bind("<KeyRelease>",refresh_wp_completeness)
             refresh_wp_completeness()
         if kind=="WP" and c.manufacturer and c.model:
@@ -2410,7 +2599,7 @@ class SimulationTab:
                             v=f"{mm:02d}-{dd:02d}"
                     else:
                         v=vars[key].get().strip()
-                    if key in {"typ","lastgang","runtime_start","runtime_end","maintenance_start","maintenance_end","manufacturer","model","source_type"}:setattr(c,key,v)
+                    if key in {"typ","lastgang","runtime_start","runtime_end","maintenance_start","maintenance_end","manufacturer","model","source_type","ground_arrangement"}:setattr(c,key,v)
                     elif key in {"source_temp_min","source_temp_max"}:
                         setattr(c,key,None if not v else float(v.replace(",",".")))
                     elif key=="aktiv":setattr(c,key,v.lower() in {"ja","j","1","true","x"})
@@ -2450,6 +2639,42 @@ class SimulationTab:
                 messagebox.showerror("Eingabe","Bitte gültige Zahlen eingeben.",parent=win)
         buttons=ttk.Frame(win);buttons.grid(row=len(fields)+extra_rows,column=0,columnspan=2,pady=7)
         if kind=="WP":
+            def choose_recommendation():
+                try:peak,recommendations=self.engine.recommend_heat_pumps(c.id)
+                except ValueError as error:
+                    messagebox.showinfo("WP-Empfehlungen",str(error),parent=win);return
+                if not recommendations:
+                    messagebox.showinfo("WP-Empfehlungen","Für die angeschlossenen Quellen ist kein passendes Modell im Katalog hinterlegt.",parent=win);return
+                win.grab_release()
+                dialog=tk.Toplevel(win);dialog.title("Empfohlene Wärmepumpen");self.configure_toplevel(dialog);dialog.transient(win);dialog.geometry("1100x480");dialog.grab_set()
+                ttk.Label(dialog,text=f"Spitzenbedarf: {peak:.0f} kW | Vorauswahl anhand verbundener Quellen und Netz-Solltemperatur",padding=10).pack(anchor="w")
+                container=ttk.Frame(dialog,padding=(10,0));container.pack(fill="both",expand=True)
+                columns=("modell","quelle","temperatur","vorlauf","leistung","deckung","cop")
+                table=ttk.Treeview(container,columns=columns,show="headings",selectmode="browse")
+                for column,label,width in [("modell","Hersteller / Modell",250),("quelle","Quelle",150),("temperatur","Quelle °C",85),("vorlauf","WP / Netz °C",105),("leistung","max. kW*",90),("deckung","Spitze %*",85),("cop","COP*",70)]:
+                    table.heading(column,text=label);table.column(column,width=width,stretch=column in {"modell","quelle"})
+                scroll=ttk.Scrollbar(container,orient="vertical",command=table.yview);table.configure(yscrollcommand=scroll.set)
+                table.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
+                for index,item in enumerate(recommendations):
+                    table.insert("","end",iid=str(index),values=(f"{item['manufacturer']} / {item['model']}",item["source"],f"{item['source_temp']:.1f}",f"{item['outlet']:.0f} / {item['target']:.0f}",f"{item['power']:.0f}",f"{100*item['coverage']:.0f}",f"{item['cop']:.2f}"))
+                ttk.Label(dialog,text="* Überschlägig am angegebenen Betriebspunkt, einschließlich Quellleistungsgrenze. Netztemperaturen über dem WP-Vorlauf benötigen Nachheizung. Keine Auslegung.",wraplength=1050,padding=10).pack(anchor="w")
+                def close():
+                    dialog.destroy()
+                    if win.winfo_exists():win.grab_set()
+                def select():
+                    selection=table.selection()
+                    if not selection:return
+                    item=recommendations[int(selection[0])]
+                    vars["manufacturer"].set(item["manufacturer"])
+                    widgets["model"].configure(values=models_for(item["manufacturer"]))
+                    vars["model"].set(item["model"]);seed_wp_model()
+                    vars["t_max_out"].set(str(item["outlet"]))
+                    refresh_wp_completeness();close()
+                controls=ttk.Frame(dialog,padding=10);controls.pack(fill="x")
+                ttk.Button(controls,text="Auswahl übernehmen",command=select).pack(side="right")
+                ttk.Button(controls,text="Abbrechen",command=close).pack(side="right",padx=6)
+                dialog.protocol("WM_DELETE_WINDOW",close)
+            ttk.Button(buttons,text="WP empfehlen…",command=choose_recommendation).pack(side="left",padx=5)
             ttk.Button(buttons,text="Performance…",command=lambda:self.show_heat_pump_performance(c,vars["manufacturer"].get(),vars["model"].get(),win)).pack(side="left",padx=5)
         if kind=="Verbraucher":
             ttk.Button(buttons,text="Fahrkurve…",command=lambda:self.edit_consumer_curve(c,win)).pack(side="left",padx=5)
@@ -2675,37 +2900,32 @@ class SimulationTab:
         for c in self.engine.connections:
             if c.id==sel[0]:c.active=not c.active
         self._populate();self.draw()
+
+    def show_validation_report(self):
+        issues=self.engine.simulation_issues()
+        warnings=self.engine.validate() if not self.engine.inputs.empty else []
+        win=tk.Toplevel(self.parent);win.title("Modellprüfung");self.configure_toplevel(win)
+        win.geometry("860x480");win.minsize(600,300);win.transient(self.parent)
+        heading="Simulation noch nicht startbereit" if issues else "Keine fehlenden Pflichtangaben gefunden"
+        ttk.Label(win,text=heading,font=("Segoe UI",12,"bold"),padding=10).pack(anchor="w")
+        table_frame=ttk.Frame(win,padding=(10,0));table_frame.pack(fill="both",expand=True)
+        table=ttk.Treeview(table_frame,columns=("status","detail"),show="headings",selectmode="browse")
+        table.heading("status",text="Art");table.heading("detail",text="Einstellung / Hinweis")
+        table.column("status",width=110,stretch=False);table.column("detail",width=690,stretch=True)
+        scroll=ttk.Scrollbar(table_frame,orient="vertical",command=table.yview)
+        table.configure(yscrollcommand=scroll.set);table.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
+        for issue in issues:table.insert("","end",values=("Fehlt",issue))
+        for warning in warnings:table.insert("","end",values=("Hinweis",warning))
+        if not issues and not warnings:table.insert("","end",values=("OK","Keine Hinweise zur Konfiguration."))
+        buttons=ttk.Frame(win,padding=10);buttons.pack(fill="x")
+        def refresh():
+            win.destroy();self.show_validation_report()
+        ttk.Button(buttons,text="Aktualisieren",command=refresh).pack(side="left")
+        ttk.Button(buttons,text="Schließen",command=win.destroy).pack(side="right")
+
     def run(self):
-        missing=[]
-        if self.engine.inputs.empty:
-            missing.append("Keine Lastgang- oder Temperaturzeitreihen geladen")
-        if not self.engine.components:
-            missing.append("Keine Komponenten angelegt")
-        active_by_kind={kind for kind in (c.kind for c in self.engine.components if c.aktiv)}
-        if "WP" in active_by_kind:
-            for wp in (c for c in self.engine.components if c.aktiv and c.kind=="WP"):
-                if not wp.manufacturer:
-                    missing.append(f"Wärmepumpe '{wp.id}': Hersteller fehlt")
-                if not wp.model:
-                    missing.append(f"Wärmepumpe '{wp.id}': Fabrikat/Modell fehlt")
-                if wp.p_max_out<=0:
-                    missing.append(f"Wärmepumpe '{wp.id}': Max. Heizleistung fehlt oder ist 0 kW")
-                if not wp.source_type:
-                    missing.append(f"Wärmepumpe '{wp.id}': Quellkreis fehlt")
-        if "Verbraucher" not in active_by_kind:
-            missing.append("Kein aktiver Verbraucher vorhanden")
-        if not any(c.kind=="Quelle" and c.aktiv for c in self.engine.components):
-            missing.append("Keine aktive Wärmequelle (Luft, Geothermie oder Wasser) vorhanden")
-        if not self.engine.connections:
-            missing.append("Keine Verbindungen zwischen Komponenten vorhanden")
-        for consumer in (c for c in self.engine.components if c.aktiv and c.kind=="Verbraucher"):
-            if consumer.p_max_out<=0:
-                missing.append(f"Verbraucher '{consumer.id}': Wärmeleistung fehlt oder ist 0 kW")
-            if not consumer.lastgang:
-                missing.append(f"Verbraucher '{consumer.id}': Last-/Temperaturspalte fehlt")
-        if missing:
-            unique_missing=list(dict.fromkeys(missing))
-            messagebox.showwarning("Simulation nicht ausführbar","Bitte zuerst ergänzen:\n\n• "+"\n• ".join(unique_missing),parent=self.parent);return
+        if self.engine.simulation_issues():
+            self.show_validation_report();return
         self.cancel.clear();self.progress.configure(value=0);self.status.configure(text="Simulation läuft …")
         self.animation_window=tk.Toplevel(self.parent);self.animation_window.title("COPernikus berechnet");self.configure_toplevel(self.animation_window)
         self.animation_window.geometry("360x210");self.animation_window.resizable(False,False)
@@ -2734,15 +2954,10 @@ class SimulationTab:
         def worker():
             try:r=self.engine.run(progress,self.cancel);self.parent.after(0,lambda:self.done(r,None))
             except Exception as e:
-                message="Die Berechnung konnte nicht abgeschlossen werden."
                 technical=str(e).strip()
-                if "cycle_fraction" in technical:
-                    message="Wärmepumpen-Taktanteil konnte nicht berechnet werden. Bitte Fabrikat und Mindestleistung der Wärmepumpe prüfen."
-                elif technical:
-                    message=f"Die Berechnung konnte nicht abgeschlossen werden: {technical}"
-                if isinstance(e,UnboundLocalError):
-                    message="Interne Berechnungsvariable fehlt. Bitte Projekt neu laden und erneut prüfen."
-                self.parent.after(0,lambda:self.done(None,(message,traceback.format_exc())))
+                message=f"Interner Berechnungsfehler ({type(e).__name__}): {technical}"
+                details=traceback.format_exc()
+                self.parent.after(0,lambda message=message,details=details:self.done(None,(message,details)))
         threading.Thread(target=worker,daemon=True).start()
     def done(self,r,error):
         if getattr(self,"animation_window",None) and self.animation_window.winfo_exists():
@@ -2764,15 +2979,15 @@ class SimulationTab:
         peak=float(df["Bedarf_original"].fillna(0).max()) if "Bedarf_original" in df else 0.0
         gas_mwh=float(df["Gas_P [kW]"].fillna(0).sum()/1000.0) if "Gas_P [kW]" in df else 0.0
         co2_t=gas_mwh*0.201
-        self.kpi_values["wärmebedarf"].configure(text=f"{total_demand/1000.0:,.2f} GWh")
-        self.kpi_values["energieversorgung"].configure(text=f"{supplied/1000.0:,.2f} GWh")
+        self.kpi_values["wärmebedarf"].configure(text=f"{total_demand/1_000_000.0:,.2f} GWh")
+        self.kpi_values["energieversorgung"].configure(text=f"{supplied/1_000_000.0:,.2f} GWh")
         self.kpi_values["erneuerbar"].configure(text=f"{renewable_share:.1f} %")
         self.kpi_values["leistung"].configure(text=f"{peak:,.0f} kW")
         self.kpi_values["co2"].configure(text=f"{co2_t:,.1f} t/a")
 
     def plot(self):
         for ax in self.axes.flat:
-            ax.clear();ax.set_facecolor(COPERNIKUS_COLORS["panel"])
+            ax.clear();ax.set_axis_on();ax.set_facecolor(COPERNIKUS_COLORS["panel"])
         df=self.engine.results
         if df.empty:
             for ax in self.axes.flat:ax.set_axis_off();ax.text(.5,.5,"Simulation ausführen",ha="center",va="center",transform=ax.transAxes)
@@ -2781,7 +2996,7 @@ class SimulationTab:
         except Exception:s,h=1,len(df)
         v=df.iloc[min(len(df),s-1):min(len(df),s-1+h)];x=v["Stunde"]
         ax=self.axes.flat[0];wp=v["WP_P [kW]"].fillna(0).to_numpy();gas=v["Gas_P [kW]"].fillna(0).to_numpy();pth=v["PtH_P [kW]"].fillna(0).to_numpy()
-        ax.fill_between(x,0,wp,label="WP",alpha=.6);ax.fill_between(x,wp,wp+gas,label="Gas",alpha=.6);ax.fill_between(x,wp+gas,wp+gas+pth,label="PtH",alpha=.45);ax.plot(x,v["Bedarf_original"],color="black",label="Bedarf",lw=1.1);ax.set_title("Leistung: Bedarf und Erzeugung");ax.set_ylabel("kW");ax.grid(alpha=.25);ax.legend(fontsize=8)
+        ax.fill_between(x,0,wp,label="WP",alpha=.6);ax.fill_between(x,wp,wp+gas,label="Gas",alpha=.6);ax.fill_between(x,wp+gas,wp+gas+pth,label="PtH",alpha=.45);ax.plot(x,v["Bedarf_original"],color="#e8eff4",label="Bedarf",lw=1.1);ax.set_title("Leistung: Bedarf und Erzeugung");ax.set_ylabel("kW");ax.grid(alpha=.25);ax.legend(fontsize=8)
         ax=self.axes.flat[1];tot=[df["WP_P [kW]"].sum(),df["Gas_P [kW]"].sum(),df["PtH_P [kW]"].sum()]
         if sum(tot)>0:
             parts=[(name,val) for name,val in zip(["WP","Gas","PtH"],tot) if val>1e-9]

@@ -1,5 +1,5 @@
-EXE=c:\Users\H109236\Warmesimulation\dist\COPernikus8760.exe
-Date=2026-12-21T18:47:56
-SourceSHA256=8adff2f02f1c
-Size=81169580
-SmokeTest=process_started
+EXE=c:\Users\H109236\Warmesimulation\dist\update_20261222\COPernikus8760.exe
+Date=2026-12-22T12:45:27
+SourceSHA256=1fb2ecf7f282
+Size=81181548
+SmokeTest=source_dashboard_and_exe_archive_verified
