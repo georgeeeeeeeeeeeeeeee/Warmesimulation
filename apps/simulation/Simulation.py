@@ -607,7 +607,8 @@ class SimulationEngine:
                     coverage=min(1.0,available/peak)
                     recommendations.append({"manufacturer":manufacturer,"model":model,"source":source.id,
                         "source_temp":source_temp,"source_limit":source_limit,"outlet":outlet,"target":target,
-                        "power":available,"coverage":coverage,"cop":performance["cop"],"spec":spec})
+                        "power":available,"nominal_power":float(spec["p_max_ref_kw"]),"coverage":coverage,
+                        "cop":performance["cop"],"spec":spec})
         recommendations.sort(key=lambda item:(-item["coverage"],max(0.0,target-item["outlet"]),abs(item["spec"]["p_max_ref_kw"]-peak)))
         return peak,recommendations
 
@@ -1217,6 +1218,7 @@ class SimulationEngine:
                         src_temp=geo_a[i];source_ok=False;source_id=None
                 if active_links and not source_ok: continue
                 tout=min(target,c.t_max_out if c.t_max_out>0 else target)
+                tout=min(target,tout)
                 if c.t_lift_max and c.t_lift_max>0:tout=min(tout,src_temp+c.t_lift_max)
                 performance=performance_at(c.manufacturer,c.model,src_temp,tout) if c.manufacturer and c.model else None
                 if c.manufacturer and c.model and performance is None:
@@ -1308,7 +1310,7 @@ class SimulationEngine:
                 if not _in_component_window(timestamp,c): continue
                 q=min(demand,c.p_max_out if c.p_max_out>0 else demand)
                 if q>0:
-                    tout=c.t_max_out if c.t_max_out>target else (c.t_max_out if c.t_max_out>0 else target);gas+=q;demand-=q;delivered+=q;supply_t.append(tout);supply_qt.append((q,tout));gas_detail[c.id]=(q,tout)
+                    tout=min(target,c.t_max_out if c.t_max_out>0 else target);gas+=q;demand-=q;delivered+=q;supply_t.append(tout);supply_qt.append((q,tout));gas_detail[c.id]=(q,tout)
             # PtH; Solar ist in der Eingabedatei eine kleine stündliche Einstrahlungsgröße, Faktor im Dashboard einstellbar.
             for c in pth_comps:
                 if demand<=0:break
@@ -1338,6 +1340,7 @@ class SimulationEngine:
             storage_temp=max((v["temp"] for v in stores.values()),default=np.nan)
             stenergy=sum(v["energy"] for v in stores.values())
             network_temp,network_return_bypass=self.mix_network_supply(supply_qt,ret,target)
+            network_temp=min(target,network_temp)
             # Gedeckte Leistung wird Verbrauchern entsprechend ihrem individuellen Bedarf zugeteilt.
             consumer_delivered={};remaining_delivered=delivered
             for consumer in consumers:
@@ -2762,14 +2765,14 @@ class SimulationTab:
                 dialog=tk.Toplevel(win);dialog.title("Empfohlene Wärmepumpen");self.configure_toplevel(dialog);dialog.transient(win);dialog.geometry("1100x480");dialog.grab_set()
                 ttk.Label(dialog,text=f"Spitzenbedarf: {peak:.0f} kW | Vorauswahl anhand verbundener Quellen und Netz-Solltemperatur",padding=10).pack(anchor="w")
                 container=ttk.Frame(dialog,padding=(10,0));container.pack(fill="both",expand=True)
-                columns=("modell","quelle","temperatur","vorlauf","leistung","deckung","cop")
+                columns=("modell","quelle","temperatur","vorlauf","nennleistung","nutzleistung","deckung","cop")
                 table=ttk.Treeview(container,columns=columns,show="headings",selectmode="browse")
-                for column,label,width in [("modell","Hersteller / Modell",250),("quelle","Quelle",150),("temperatur","Quelle °C",85),("vorlauf","WP / Netz °C",105),("leistung","max. kW*",90),("deckung","Spitze %*",85),("cop","COP*",70)]:
+                for column,label,width in [("modell","Hersteller / Modell",250),("quelle","Quelle",150),("temperatur","Quelle °C",85),("vorlauf","WP / Netz °C",105),("nennleistung","Nennleistung kW",100),("nutzleistung","Nutzleistung kW*",100),("deckung","Spitze %*",85),("cop","COP*",70)]:
                     table.heading(column,text=label);table.column(column,width=width,stretch=column in {"modell","quelle"})
                 scroll=ttk.Scrollbar(container,orient="vertical",command=table.yview);table.configure(yscrollcommand=scroll.set)
                 table.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
                 for index,item in enumerate(recommendations):
-                    table.insert("","end",iid=str(index),values=(f"{item['manufacturer']} / {item['model']}",item["source"],f"{item['source_temp']:.1f}",f"{item['outlet']:.0f} / {item['target']:.0f}",f"{item['power']:.0f}",f"{100*item['coverage']:.0f}",f"{item['cop']:.2f}"))
+                    table.insert("","end",iid=str(index),values=(f"{item['manufacturer']} / {item['model']}",item["source"],f"{item['source_temp']:.1f}",f"{item['outlet']:.0f} / {item['target']:.0f}",f"{item['nominal_power']:.0f}",f"{item['power']:.0f}",f"{100*item['coverage']:.0f}",f"{item['cop']:.2f}"))
                 ttk.Label(dialog,text="* Überschlägig am angegebenen Betriebspunkt, einschließlich Quellleistungsgrenze. Netztemperaturen über dem WP-Vorlauf benötigen Nachheizung. Keine Auslegung.",wraplength=1050,padding=10).pack(anchor="w")
                 def close():
                     dialog.destroy()
@@ -2876,6 +2879,7 @@ class SimulationTab:
             ax.set_xlabel("Monat");ax.set_ylabel("Netz-Vorlauftemperatur [°C]");ax.set_title("Monatliche feste Fahrkurve")
         ax.grid(alpha=.25);canvas.draw()
 
+    def show_heat_pump_performance(self, component, manufacturer=None, model=None, parent=None):
         parent=parent or self.parent
         manufacturer=manufacturer or component.manufacturer
         model=model or component.model

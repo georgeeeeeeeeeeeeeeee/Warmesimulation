@@ -141,6 +141,22 @@ class SimulationDialogTests(unittest.TestCase):
         finally:
             root.destroy()
 
+    def test_heat_pump_performance_dialog_opens(self):
+        try:
+            root = tk.Tk()
+        except tk.TclError as error:
+            self.skipTest(f'Tk display unavailable: {error}')
+        try:
+            root.withdraw()
+            tab = SimulationTab(ttk.Frame(root))
+            component = Component('WP1', 'WP', manufacturer='2G', model='afilia C-50-G-r-1400')
+            tab.show_heat_pump_performance(component, '2G', 'afilia C-50-G-r-1400', root)
+            root.update()
+            windows = [widget for widget in root.winfo_children() if isinstance(widget, tk.Toplevel)]
+            self.assertTrue(windows)
+        finally:
+            root.destroy()
+
     def test_heat_pump_manufacturer_updates_model_and_parameters(self):
         try:
             root = tk.Tk()
@@ -289,6 +305,13 @@ class SimulationEngineTests(unittest.TestCase):
         consumer.outdoor_max_supply_c=90.0
         self.assertAlmostEqual(SimulationEngine.consumer_supply_temperature(consumer,timestamp,-10.0),90.0)
         self.assertAlmostEqual(SimulationEngine.consumer_supply_temperature(consumer,timestamp,20.0),75.0)
+
+    def test_network_temperature_never_exceeds_target(self):
+        supply = [(100.0, 60.0), (1000.0, 125.0)]
+        mixed, bypass = SimulationEngine.mix_network_supply(supply, 35.0, 90.0)
+        self.assertLessEqual(mixed, 90.0)
+        self.assertGreaterEqual(mixed, 35.0)
+        self.assertGreaterEqual(bypass, 0.0)
 
     def test_network_supply_uses_return_water_bypass(self):
         mixed, bypass = SimulationEngine.mix_network_supply(

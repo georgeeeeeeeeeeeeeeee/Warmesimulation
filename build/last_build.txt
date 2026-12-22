@@ -1,5 +1,5 @@
-EXE=c:\Users\H109236\Warmesimulation\dist\update_20261222_sondefix\COPernikus8760.exe
-Date=2026-12-22T17:09:10
-SourceSHA256=b84fe4dfe413
-Size=81189711
+EXE=c:\Users\H109236\Warmesimulation\dist\update_20261222_performance\COPernikus8760.exe
+Date=2026-12-22T17:21:09
+SourceSHA256=40290ea14ec2
+Size=81190556
 SmokeTest=archive_verified
