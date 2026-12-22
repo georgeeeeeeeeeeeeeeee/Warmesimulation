@@ -124,6 +124,13 @@ class Component:
     ground_initial_temp_c:float=10.0
     ground_min_temp_c:float=0.0
     ground_max_temp_c:float=18.0
+    ground_probe_type:str="Doppel-U-Sonde"
+    ground_probe_diameter_mm:float=32.0
+    ground_probe_roughness_mm:float=0.01
+    ground_glykol_pct:float=25.0
+    ground_mass_flow_per_probe_kg_s:float=0.30
+    ground_pressure_loss_per_probe_kpa:float=30.0
+    ground_regeneration_enabled:bool=True
     temperature_curve_mode:str="fixed"
     monthly_supply_temperatures:str=""
     outdoor_reference_c:float=10.0
@@ -487,6 +494,34 @@ class SimulationEngine:
                 issues.append(f"Wärmepumpe '{wp.id}': Max. Vorlauftemperatur muss größer als 0 °C sein.")
             if wp.p_min_kw<0 or (wp.p_max_out>0 and wp.p_min_kw>wp.p_max_out):
                 issues.append(f"Wärmepumpe '{wp.id}': Min. Heizleistung muss zwischen 0 und der maximalen Wärmeleistung liegen.")
+        target_column=_col(self.inputs,"T_Ziel_Netz","Netzvorlauf Soll","Vorlauf Soll","Vorlauf Soll [°C]") if not self.inputs.empty else None
+        if target_column:
+            target_values=pd.to_numeric(self.inputs[target_column],errors="coerce").dropna()
+            if not target_values.empty:
+                target_max=float(target_values.max())
+                for wp in (component for component in active if component.kind=="WP"):
+                    if wp.t_max_out>target_max+0.1:
+                        issues.append(f"Wärmepumpe '{wp.id}': Max. Vorlauf {wp.t_max_out:.1f} °C liegt über dem Jahresmaximum {target_max:.1f} °C im Lastgang. Diese Einstellung ist unphysisch.")
+                for gas in (component for component in active if component.kind=="Gas"):
+                    if gas.t_max_out>target_max+0.1:
+                        issues.append(f"Gaskessel '{gas.id}': 110 °C sind kein zulässiger Netzsollwert. Der Jahreslastgang erreicht maximal {target_max:.1f} °C.")
+        source_columns=[_col(self.inputs,"T_Quelle_Geothermie","Geothermiequelle"),_col(self.inputs,"T_Quelle_Wasser","Wasserquelle")]
+        source_columns=[column for column in source_columns if column]
+        for source in (component for component in active if component.kind=="Quelle"):
+            if "geothermie" in _n(source.id+" "+source.typ) or "sole" in _n(source.id+" "+source.typ):
+                params=self.geothermal_storage_parameters(source)
+                if params["calculated_probe_loss_kpa"]>source.ground_pressure_loss_per_probe_kpa:
+                    issues.append(f"Geothermie '{source.id}': Druckverlust {params['calculated_probe_loss_kpa']:.1f} kPa je Sonde überschreitet den eingestellten Grenzwert {source.ground_pressure_loss_per_probe_kpa:.1f} kPa. Massenstrom oder Durchmesser anpassen.")
+                if params["max_extraction_kw"]<=0:
+                    issues.append(f"Geothermie '{source.id}': Entzugsgrenze ist 0 kW. Bohrungen, Tiefe, Durchmesser oder Massenstrom prüfen.")
+                if not getattr(source,"ground_regeneration_enabled",True):
+                    issues.append(f"Geothermie '{source.id}': Luftregeneration ist deaktiviert; das Feld wird saisonal nur über passive Nachströmung erwärmt.")
+            elif "luft" in _n(source.id+" "+source.typ):
+                outdoor=_col(self.inputs,"T_aussen","Außentemperatur")
+                if outdoor:
+                    temperatures=pd.to_numeric(self.inputs[outdoor],errors="coerce").dropna()
+                    if not temperatures.empty and float(temperatures.max())>source.t_max_out:
+                        issues.append(f"Luftquelle '{source.id}': Jahresmaximum {float(temperatures.max()):.1f} °C liegt über der eingestellten Quellgrenze {source.t_max_out:.1f} °C.")
         return list(dict.fromkeys(issues))
 
     def _arr(self,*names,default=0.):
@@ -750,10 +785,40 @@ class SimulationEngine:
         thermal_capacity_kwh_per_k=max(1.0,soil_volume*0.45)
         logarithm=max(1.0,math.log(max(1.5,effective_radius/0.075)))
         conductance_kw_per_k=2.0*math.pi*max(0.1,float(component.ground_lambda_w_mk))*total_length/logarithm/1000.0
-        max_extraction_kw=max(0.0,float(component.ground_extraction_w_m))*total_length/1000.0
+
+        probe_type=_n(getattr(component,"ground_probe_type","Doppel-U-Sonde"))
+        probe_factor={"usonde":1.0,"doppelusonde":1.9,"doppelusuonde":1.9}.get(probe_type,1.9)
+        diameter_m=max(0.02,min(0.08,float(getattr(component,"ground_probe_diameter_mm",32.0))/1000.0))
+        roughness_m=max(0.000001,min(0.001,float(getattr(component,"ground_probe_roughness_mm",0.01))/1000.0))
+        glycol_pct=max(0.0,min(50.0,float(getattr(component,"ground_glykol_pct",25.0))))
+        cp_kj_kgk=4.186*(1.0-glycol_pct/100.0)+2.9*(glycol_pct/100.0)
+        rho=1000.0*(1.0-0.0005*glycol_pct)
+        mass_flow_per_probe=max(0.05,float(getattr(component,"ground_mass_flow_per_probe_kg_s",0.30)))
+        pressure_loss_kpa=max(1.0,float(getattr(component,"ground_pressure_loss_per_probe_kpa",30.0)))
+        area_m2=math.pi*diameter_m**2/4.0
+        velocity=mass_flow_per_probe/rho/area_m2
+        reynolds=rho*velocity*diameter_m/max(1e-6,0.001*(1.0+0.001*glycol_pct))
+        if reynolds>2300:
+            friction=1.0/( -1.8*math.log10((roughness_m/diameter_m/3.7)**1.11+6.9/max(reynolds,1.0)) )**2
+        else:
+            friction=64.0/max(reynolds,1.0)
+        hydraulic_loss_kpa=friction*(depth/diameter_m)*rho*velocity**2/2000.0*probe_factor
+        max_allowed_mass_flow=mass_flow_per_probe
+        if hydraulic_loss_kpa>pressure_loss_kpa:
+            max_allowed_mass_flow=max(0.05,mass_flow_per_probe*math.sqrt(pressure_loss_kpa/max(hydraulic_loss_kpa,1e-9)))
+
+        delta_t_allowed=max(2.0,min(8.0,component.ground_initial_temp_c-component.ground_min_temp_c))
+        thermal_limit_kw=max_allowed_mass_flow*cp_kj_kgk*delta_t_allowed*count
+        bore_limit_kw=max(0.0,float(component.ground_extraction_w_m))*total_length/1000.0
+        max_extraction_kw=max(0.0,min(bore_limit_kw,thermal_limit_kw,source_limit_kw if False else 1e9))
         return {"borehole_count":count,"total_length_m":total_length,"soil_volume_m3":soil_volume,
                 "thermal_capacity_kwh_per_k":thermal_capacity_kwh_per_k,"conductance_kw_per_k":conductance_kw_per_k,
-                "max_extraction_kw":max_extraction_kw,"effective_radius_m":effective_radius}
+                "max_extraction_kw":max_extraction_kw,"effective_radius_m":effective_radius,
+                "probe_type":probe_type,"probe_diameter_m":diameter_m,"probe_roughness_m":roughness_m,
+                "glykol_pct":glycol_pct,"cp_kj_kgk":cp_kj_kgk,"rho_kg_m3":rho,
+                "mass_flow_per_probe_kg_s":max_allowed_mass_flow,"field_mass_flow_kg_s":max_allowed_mass_flow*count,
+                "pressure_loss_per_probe_kpa":pressure_loss_kpa,"pressure_loss_field_kpa":pressure_loss_kpa,
+                "calculated_probe_loss_kpa":hydraulic_loss_kpa}
 
     @staticmethod
     def consumer_supply_temperature(component, timestamp, outdoor_c):
@@ -969,9 +1034,12 @@ class SimulationEngine:
                 actual_soil_recharge=(state["temp"]-previous_temp)*state["thermal_capacity_kwh_per_k"]
                 before_regeneration=state["temp"]
                 regen_kw=0.0
-                if air_sources and ta_a[i]>state["temp"]+1.0 and component.ground_regen_max_kw>0:
+                if getattr(component,"ground_regeneration_enabled",True) and air_sources and ta_a[i]>state["temp"]+1.0 and component.ground_regen_max_kw>0:
                     available_air=sum(max(0.0,source.p_max_out) for source in air_sources if source.id in available_ids)
-                    regen_limit=min(component.ground_regen_max_kw,available_air)
+                    field_max_flow=state["field_mass_flow_kg_s"]
+                    cp_kj=state["cp_kj_kgk"]
+                    air_temperature_limit=max(0.0,float(ta_a[i])-state["temp"])*field_max_flow*cp_kj
+                    regen_limit=min(component.ground_regen_max_kw,available_air,air_temperature_limit)
                     regen_kw=min(regen_limit,state["conductance_kw_per_k"]*max(0.0,float(ta_a[i])-state["temp"]))
                     state["temp"]=min(component.ground_max_temp_c,max(component.ground_min_temp_c,
                         state["temp"]+regen_kw/max(state["thermal_capacity_kwh_per_k"],1e-9)))
@@ -1041,9 +1109,10 @@ class SimulationEngine:
                 elif "Solarthermie_Erzeugung" in self.inputs.columns:
                     st_q=max(0.0,_f(self.inputs.iloc[i]["Solarthermie_Erzeugung"]))
                 else:
-                    irradiance=max(0.0,float(sol_a[i]))
-                    plane_irradiance=irradiance*self._solar_factor(timestamp,float(ta_a[i]),stc.tilt_deg,stc.azimuth_deg,self.site_latitude,self.site_longitude)
-                    st_q=max(0.0,stc.p_max_out)*plane_irradiance/1000.0*0.45
+                    plane_irradiance=max(0.0,float(sol_a[i]))*self._solar_factor(timestamp,float(ta_a[i]),stc.tilt_deg,stc.azimuth_deg,self.site_latitude,self.site_longitude)
+                    nominal_kw=max(0.0,float(stc.p_max_out))
+                    collector_efficiency=max(0.0,0.75-0.0035*max(0.0,float(stc.t_max_out)-float(ta_a[i]))-0.000012*plane_irradiance)
+                    st_q=nominal_kw*(plane_irradiance/1000.0)*collector_efficiency
                 st_q=min(st_q,stc.p_max_out if stc.p_max_out>0 else st_q,demand)
                 solar_outlet=min(target,stc.t_max_out)
                 gas_for_mix=[c for c in equipment if c.kind=="Gas" and c.id in available_ids and _in_component_window(timestamp,c)]
@@ -1171,7 +1240,8 @@ class SimulationEngine:
                 if source_id in ground_states:
                     ground=ground_states[source_id];ground_component=ground_components[source_id]
                     available_heat=max(0.0,ground["temp"]-ground_component.ground_min_temp_c)*ground["thermal_capacity_kwh_per_k"]
-                    source_cap=min(source_cap,ground["max_extraction_kw"],available_heat)
+                    field_available=ground["field_mass_flow_kg_s"]*ground["cp_kj_kgk"]*max(2.0,min(8.0,ground["temp"]-ground_component.ground_min_temp_c))
+                    source_cap=min(source_cap,ground["max_extraction_kw"],available_heat,field_available)
                 qmax=c.p_max_out if c.p_max_out>0 else demand
                 if performance:qmax=min(qmax,performance["p_max_kw"])
                 if math.isfinite(source_cap):qmax=min(qmax,source_cap/(1.0-1.0/max(cp,1.01)))
@@ -1522,7 +1592,6 @@ class SimulationTab:
         brand=tk.Frame(sidebar,bg="#080d16",height=82);brand.pack(fill="x",padx=14,pady=(12,18));brand.pack_propagate(False)
         logo_button=tk.Button(brand,text="COPernikus\n8760",bg="#080d16",fg="#eef5f7",activebackground="#080d16",activeforeground="#d99a55",bd=0,relief="flat",cursor="hand2",font=("Segoe UI",15,"bold"),justify="left",anchor="w")
         logo_button.pack(fill="x")
-        tk.Label(brand,text="8760",bg="#080d16",fg="#d99a55",font=("Segoe UI",11,"bold")).pack(anchor="w")
         tk.Label(brand,text="ENERGY SYSTEM SIMULATION",bg="#080d16",fg="#71818e",font=("Segoe UI",7,"bold")).pack(anchor="w",pady=(4,0))
 
         nav_items=[
@@ -1537,8 +1606,7 @@ class SimulationTab:
         header=tk.Frame(main,bg="#0b121d",height=72,highlightthickness=1,highlightbackground="#1d2a38")
         header.grid(row=0,column=0,sticky="ew")
         header.grid_propagate(False)
-        tk.Label(header,text="COPernikus 8760",bg="#0b121d",fg="#edf4f6",font=("Segoe UI",16,"bold")).pack(side="left",padx=(18,8),pady=14)
-        tk.Label(header,text="ENERGY SYSTEM SIMULATION",bg="#0b121d",fg="#71818e",font=("Segoe UI",8,"bold")).pack(side="left",padx=(0,18),pady=17)
+        tk.Label(header,text="Projektarbeitsfläche",bg="#0b121d",fg="#edf4f6",font=("Segoe UI",12,"bold")).pack(side="left",padx=(18,8),pady=14)
 
         bar=ttk.Frame(main,padding=(10,6));bar.grid(row=1,column=0,sticky="new")
         bar.configure(style="Header.TFrame")
@@ -2473,6 +2541,13 @@ class SimulationTab:
                            ("Anzahl Bohrungen","ground_borehole_count",c.ground_borehole_count),
                            ("Bohrungsabstand [m]","ground_borehole_spacing_m",c.ground_borehole_spacing_m),
                            ("Anordnung","ground_arrangement",c.ground_arrangement),
+                           ("Sondentyp","ground_probe_type",c.ground_probe_type),
+                           ("Sondendurchmesser [mm]","ground_probe_diameter_mm",c.ground_probe_diameter_mm),
+                           ("Rauheit Innenrohr [mm]","ground_probe_roughness_mm",c.ground_probe_roughness_mm),
+                           ("Glykosol-Anteil [%]","ground_glykol_pct",c.ground_glykol_pct),
+                           ("Massenstrom je Sonde [kg/s]","ground_mass_flow_per_probe_kg_s",c.ground_mass_flow_per_probe_kg_s),
+                           ("Zulässiger Druckverlust je Sonde [kPa]","ground_pressure_loss_per_probe_kpa",c.ground_pressure_loss_per_probe_kpa),
+                           ("Luftregeneration aktiv Ja/Nein","ground_regeneration_enabled","Ja" if c.ground_regeneration_enabled else "Nein"),
                            ("Spezifischer Entzug [W/m]","ground_extraction_w_m",c.ground_extraction_w_m),
                            ("Max. Luft-Regeneration [kW]","ground_regen_max_kw",c.ground_regen_max_kw),
                            ("Ungestörte Bodentemperatur [°C]","ground_initial_temp_c",c.ground_initial_temp_c)]
@@ -2498,6 +2573,10 @@ class SimulationTab:
                 widget=ttk.Combobox(win,textvariable=vars[key],values=source_choices,state="readonly",width=24)
             elif key=="ground_arrangement":
                 widget=ttk.Combobox(win,textvariable=vars[key],values=("Einzel","Reihe","Raster"),state="readonly",width=24)
+            elif key=="ground_probe_type":
+                widget=ttk.Combobox(win,textvariable=vars[key],values=("U-Sonde","Doppel-U-Sonde","Koaxialsonde"),state="readonly",width=24)
+            elif key=="ground_regeneration_enabled":
+                widget=ttk.Combobox(win,textvariable=vars[key],values=("Ja","Nein"),state="readonly",width=24)
             elif key in {"runtime_start","runtime_end","maintenance_start","maintenance_end"}:
                 # Zwei Dropdowns pro Datum: Monat und Tag; die Uhrzeit wird bewusst ignoriert.
                 old_value=_s(val)
@@ -2609,6 +2688,8 @@ class SimulationTab:
                         setattr(c,key,int(float(v or 10)))
                     elif key=="ground_borehole_count":
                         setattr(c,key,max(1,int(float(v or 1))))
+                    elif key=="ground_regeneration_enabled":
+                        setattr(c,key,v.lower() in {"ja","j","1","true","x"})
                     elif key in {"cop_a","cop_b","t_lift_max"}:
                         setattr(c,key,None if not v else float(v.replace(",",".")))
                     else:setattr(c,key,float(v.replace(",",".")) if v else 0.)
@@ -2630,6 +2711,11 @@ class SimulationTab:
                     c.ground_lambda_w_mk=max(0.1,c.ground_lambda_w_mk)
                     c.ground_depth_m=max(1.0,c.ground_depth_m)
                     c.ground_borehole_spacing_m=max(1.0,c.ground_borehole_spacing_m)
+                    c.ground_probe_diameter_mm=max(20.0,min(80.0,c.ground_probe_diameter_mm))
+                    c.ground_probe_roughness_mm=max(0.001,min(1.0,c.ground_probe_roughness_mm))
+                    c.ground_glykol_pct=max(0.0,min(50.0,c.ground_glykol_pct))
+                    c.ground_mass_flow_per_probe_kg_s=max(0.05,c.ground_mass_flow_per_probe_kg_s)
+                    c.ground_pressure_loss_per_probe_kpa=max(1.0,c.ground_pressure_loss_per_probe_kpa)
                     c.ground_extraction_w_m=max(0.0,c.ground_extraction_w_m)
                     c.ground_regen_max_kw=max(0.0,c.ground_regen_max_kw)
                     c.ground_max_temp_c=max(c.ground_min_temp_c+0.5,c.ground_max_temp_c)
@@ -2638,6 +2724,31 @@ class SimulationTab:
             except ValueError:
                 messagebox.showerror("Eingabe","Bitte gültige Zahlen eingeben.",parent=win)
         buttons=ttk.Frame(win);buttons.grid(row=len(fields)+extra_rows,column=0,columnspan=2,pady=7)
+        if kind=="Quelle" and ("geothermie" in _n(c.id+" "+c.typ) or "sole" in _n(c.id+" "+c.typ)):
+            def preview_probe_field():
+                temp_component=Component(**{key:getattr(c,key) for key in c.__dataclass_fields__})
+                try:
+                    for key in ("ground_lambda_w_mk","ground_depth_m","ground_borehole_count","ground_borehole_spacing_m","ground_probe_diameter_mm","ground_probe_roughness_mm","ground_glykol_pct","ground_mass_flow_per_probe_kg_s","ground_pressure_loss_per_probe_kpa","ground_extraction_w_m"):
+                        if key in vars:
+                            raw=vars[key].get().replace(',','.')
+                            setattr(temp_component,key,int(float(raw)) if key=="ground_borehole_count" else float(raw))
+                    if "ground_arrangement" in vars:setattr(temp_component,"ground_arrangement",vars["ground_arrangement"].get())
+                    if "ground_probe_type" in vars:setattr(temp_component,"ground_probe_type",vars["ground_probe_type"].get())
+                    if "ground_regeneration_enabled" in vars:setattr(temp_component,"ground_regeneration_enabled",vars["ground_regeneration_enabled"].get().lower() in {"ja","j","1","true","x"})
+                    params=self.geothermal_storage_parameters(temp_component)
+                    text=(f"Sondentyp: {params['probe_type']}\n"
+                          f"Anzahl Bohrungen: {params['borehole_count']} × {temp_component.ground_depth_m:.0f} m\n"
+                          f"Massenstrom je Sonde: {params['mass_flow_per_probe_kg_s']:.2f} kg/s\n"
+                          f"Massenstrom Feld: {params['field_mass_flow_kg_s']:.2f} kg/s\n"
+                          f"Berechneter Druckverlust je Sonde: {params['calculated_probe_loss_kpa']:.1f} kPa\n"
+                          f"Zulässiger Druckverlust je Sonde: {params['pressure_loss_per_probe_kpa']:.1f} kPa\n"
+                          f"Thermische Entzugs-/Leistungsgrenze: {params['max_extraction_kw']:.0f} kW\n"
+                          f"Glykosol: {params['glykol_pct']:.0f} %, cp ≈ {params['cp_kj_kgk']:.2f} kJ/(kg·K)\n"
+                          f"Luftregeneration: {'aktiviert' if temp_component.ground_regeneration_enabled else 'deaktiviert'}")
+                    messagebox.showinfo("Sondenfeld-Vorschau",text,parent=win)
+                except (TypeError,ValueError):
+                    messagebox.showerror("Sondenfeld-Vorschau","Bitte alle numerischen Sondenwerte als gültige Zahl eingeben.",parent=win)
+            ttk.Button(buttons,text="Sondenfeld prüfen…",command=preview_probe_field).pack(side="left",padx=5)
         if kind=="WP":
             def choose_recommendation():
                 try:peak,recommendations=self.engine.recommend_heat_pumps(c.id)
@@ -2916,6 +3027,32 @@ class SimulationTab:
         table.configure(yscrollcommand=scroll.set);table.pack(side="left",fill="both",expand=True);scroll.pack(side="right",fill="y")
         for issue in issues:table.insert("","end",values=("Fehlt",issue))
         for warning in warnings:table.insert("","end",values=("Hinweis",warning))
+        if not self.engine.inputs.empty:
+            demand_column=_col(self.engine.inputs,"Bedarf","Wärmebedarf","Lastgang")
+            outdoor_column=_col(self.engine.inputs,"T_aussen","Außentemperatur")
+            target_column=_col(self.engine.inputs,"T_Ziel_Netz","Netzvorlauf Soll","Vorlauf Soll")
+            if demand_column:
+                demand=pd.to_numeric(self.engine.inputs[demand_column],errors="coerce").fillna(0)
+                outdoors=pd.to_numeric(self.engine.inputs[outdoor_column],errors="coerce") if outdoor_column else pd.Series([10]*len(demand))
+                targets=pd.to_numeric(self.engine.inputs[target_column],errors="coerce") if target_column else pd.Series([55]*len(demand))
+                month_names=("Jan","Feb","Mär","Apr","Mai","Jun","Jul","Aug","Sep","Okt","Nov","Dez")
+                timestamp_column=_col(self.engine.inputs,"Datum","Zeit","Timestamp","DateTime")
+                if timestamp_column:
+                    timestamps=pd.to_datetime(self.engine.inputs[timestamp_column],errors="coerce")
+                else:
+                    timestamps=pd.Series(pd.date_range("2025-01-01",periods=len(demand),freq="h"))
+                for month in range(1,13):
+                    mask=timestamps.dt.month.eq(month)
+                    if not mask.any():continue
+                    demand_month=demand.loc[mask].mean() if demand.loc[mask].notna().any() else 0
+                    outside=float(outdoors.loc[mask].mean()) if outdoors.loc[mask].notna().any() else 10
+                    target=float(targets.loc[mask].mean()) if targets.loc[mask].notna().any() else 55
+                    generators=[]
+                    if any(c.kind=="Solarthermie" or "solarthermie" in _n(c.id+" "+c.typ) for c in self.engine.components if c.aktiv):generators.append("Solarthermie")
+                    if any(c.kind=="WP" and c.aktiv for c in self.engine.components):generators.append("Wärmepumpe")
+                    if any(c.kind=="Gas" and c.aktiv for c in self.engine.components):generators.append("Gaskessel")
+                    probable=" / ".join(generators) if generators else "kein Erzeuger konfiguriert"
+                    table.insert("","end",values=(month_names[month-1],f"Bedarf {demand_month:.0f} kW | Außen {outside:.1f} °C | Soll {target:.1f} °C | voraussichtlich {probable}"))
         if not issues and not warnings:table.insert("","end",values=("OK","Keine Hinweise zur Konfiguration."))
         buttons=ttk.Frame(win,padding=10);buttons.pack(fill="x")
         def refresh():
