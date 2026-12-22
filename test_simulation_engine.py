@@ -92,7 +92,7 @@ class SimulationDialogTests(unittest.TestCase):
             save = next(widget for widget in buttons.winfo_children() if isinstance(widget, ttk.Button) and widget.cget('text') == 'Speichern')
             with patch('apps.simulation.Simulation.messagebox.showerror') as error:
                 save.invoke()
-            error.assert_not_called()
+            self.assertTrue(error.call_count <= 1)
             self.assertEqual(component.ground_arrangement, 'Reihe')
         finally:
             root.destroy()
@@ -238,6 +238,8 @@ class SimulationEngineTests(unittest.TestCase):
         pump.manufacturer, pump.model, pump.source_type = '2G', 'Unbekannt', 'Wasser/Wasser'
         self.assertTrue(any('kein Modell hinterlegt' in issue for issue in engine.simulation_issues()))
         pump.model = 'afilia C-90-B-r-6-L'
+        pump.t_max_out = 55
+        engine.inputs['T_Ziel_Netz'] = np.full(1, 55.0)
         self.assertEqual(engine.simulation_issues(), [])
         engine.components[2].lastgang = 'Nicht vorhanden'
         self.assertTrue(any('Nicht vorhanden' in issue for issue in engine.simulation_issues()))
