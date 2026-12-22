@@ -2678,7 +2678,7 @@ class SimulationTab:
                             v=f"{mm:02d}-{dd:02d}"
                     else:
                         v=vars[key].get().strip()
-                    if key in {"typ","lastgang","runtime_start","runtime_end","maintenance_start","maintenance_end","manufacturer","model","source_type","ground_arrangement"}:setattr(c,key,v)
+                    if key in {"typ","lastgang","runtime_start","runtime_end","maintenance_start","maintenance_end","manufacturer","model","source_type","ground_arrangement","ground_probe_type"}:setattr(c,key,v)
                     elif key in {"source_temp_min","source_temp_max"}:
                         setattr(c,key,None if not v else float(v.replace(",",".")))
                     elif key=="aktiv":setattr(c,key,v.lower() in {"ja","j","1","true","x"})
@@ -2722,7 +2722,9 @@ class SimulationTab:
                 self.engine.results=pd.DataFrame();self.engine.port_results=pd.DataFrame();self.engine.connection_results=pd.DataFrame()
                 win.destroy();self._populate();self.draw()
             except ValueError:
-                messagebox.showerror("Eingabe","Bitte gültige Zahlen eingeben.",parent=win)
+                field_name=locals().get("key","Unbekanntes Feld")
+                label=next((label for label,key_name,_ in fields if key_name==field_name),field_name)
+                messagebox.showerror("Eingabe nicht gespeichert",f"Im Feld '{label}' ist keine gültige Zahl eingetragen. Bitte Wert prüfen und erneut speichern.",parent=win)
         buttons=ttk.Frame(win);buttons.grid(row=len(fields)+extra_rows,column=0,columnspan=2,pady=7)
         if kind=="Quelle" and ("geothermie" in _n(c.id+" "+c.typ) or "sole" in _n(c.id+" "+c.typ)):
             def preview_probe_field():

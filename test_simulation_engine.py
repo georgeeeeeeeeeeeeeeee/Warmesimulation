@@ -88,12 +88,15 @@ class SimulationDialogTests(unittest.TestCase):
             dialog = next(widget for widget in frame.winfo_children() if isinstance(widget, tk.Toplevel))
             arrangement = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox) and 'Raster' in widget.cget('values'))
             arrangement.set('Reihe')
+            probe_type = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Combobox) and 'Doppel-U-Sonde' in widget.cget('values'))
+            probe_type.set('Doppel-U-Sonde')
             buttons = next(widget for widget in dialog.winfo_children() if isinstance(widget, ttk.Frame) and any(isinstance(child, ttk.Button) and child.cget('text') == 'Speichern' for child in widget.winfo_children()))
             save = next(widget for widget in buttons.winfo_children() if isinstance(widget, ttk.Button) and widget.cget('text') == 'Speichern')
             with patch('apps.simulation.Simulation.messagebox.showerror') as error:
                 save.invoke()
             self.assertTrue(error.call_count <= 1)
             self.assertEqual(component.ground_arrangement, 'Reihe')
+            self.assertEqual(component.ground_probe_type, 'Doppel-U-Sonde')
         finally:
             root.destroy()
 
